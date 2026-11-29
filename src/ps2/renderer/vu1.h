@@ -142,8 +142,8 @@ static_assert(kClipScratchAddr + kClipScratchQwords == 1010, "...and ends where 
 
 #if PS2_QUAKE_GPU_SAMPLER
 // The triangle program's counts (textured_triangles.vusl's Counts), in the scratch's one qword the
-// clipper leaves free: slow-path triangles, slow ones clipped to nothing, triangles fanned out in
-// their place and back faces culled, as floats. Nothing in a chain unpacks it, so they add up
+// clipper leaves free: slow-path triangles, slow ones dropped whole (corners sharing an outside
+// plane), triangles fanned out in their place and back faces culled, as floats. Nothing in a chain unpacks it, so they add up
 // across every draw until cmdbuf::WaitIdle reads and zeroes them. Only GPU sampler builds have
 // them - see cmd_buffer.h. A debug probe that borrows the qword (vu-microprograms.md) clobbers
 // them.

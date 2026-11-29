@@ -90,6 +90,22 @@ What moved the triangle program, each from its own A/B:
   through the fan. A new non-linear per-vertex term belongs there too.
 - **Store order through two refs**: the seed's stores and `warpCorners`, which writes over
   their S and T through another base, keep a `#pragma barrier` between them.
+- **Drop a triangle whose corners share a clip flag before the clipper** (after doom3-bfg-ps2's
+  ae6c7be). The passes would cut every corner away, and a triangle past the far plane, which is
+  judged but not cut, would be fanned out with ADC set: either way nothing is drawn. The slow
+  path judges its three corners again, each `clipw` followed by its `clipbits()` (which reads
+  only the newest judgement, so the transform's can't be kept), and ANDs the three. Testing it
+  on the fast path instead would cost every triangle. Measured on oxide-vcl's scenes
+  (2026-11-29, 8df7639, its suite's copy with three more scenes): 78 instructions (1131 →
+  1209); every packet identical; 30 triangles wholly past the band's side 10548 → 2418 cycles
+  (about 270 saved each); a wall from 74° off 6013 → 3746; a floor two thirds behind the eye
+  13800 → 11090; the wall ahead and the model unchanged (the fast path); the floor cut by the
+  near plane, which has nothing to reject, 12586 → 12871 (the re-judge, about 14 cycles a
+  slow-path triangle). The demos send 255 triangles a 3D frame down the slow path, 142 of which
+  the clipper left nothing of before the reject.
+- **The branchless clipper doom3-bfg-ps2 moved to (67bed59) is slower here**: 1599
+  instructions, and more cycles on the clipped floor. Its passes sit inside the loop oxide-vcl
+  copies per mode, which the branchless form stops, and only ~6% of triangles reach them.
 
 To A/B a program change, compile both versions and run them on the scenes: the programs suite
 in oxide-vcl (`crates/vusl/tests/programs.rs`, whose `report` test prints cycles per scene)
@@ -110,9 +126,10 @@ there are two output windows XGKICKed alternately. The clip scratch is 956..1009
 clipper's buffers from 957 and the program's work area (its `layout(spill)` parameter) at
 1008-1009, where oxide-vcl keeps the VI values that do not fit in registers. 956 is the one
 qword left: in GPU sampler builds it holds the triangle program's counts (`vu1::kVuCountsAddr`:
-slow-path, clipped-to-nothing, fanned and culled triangles, as floats, read and zeroed by
-`cmdbuf::WaitIdle`), which cost the program 20 instructions (1147 → 1167), none on the fast
-path. Elsewhere it is spare. The light block starts at 1010. The batch tag block is 7 qwords with no room to grow (see
+slow-path, rejected (corners sharing an outside plane), fanned and culled triangles, as
+floats, read and zeroed by `cmdbuf::WaitIdle`). They cost the program 20 instructions when they
+came (1147 → 1167) and 34 with the reject (1209 → 1243), none on the fast path. With no room for
+a fifth, the reject's count took the place of the clipped-to-nothing one (`vuEmpty`). Elsewhere it is spare. The light block starts at 1010. The batch tag block is 7 qwords with no room to grow (see
 [gs-renderer.md](gs-renderer.md)). The programs' `main` parameters are where these addresses
 are written; vu1.h takes them from the generated headers.
 

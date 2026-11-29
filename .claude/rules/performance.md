@@ -623,7 +623,7 @@ GsWait says how long the EE waited, not on what. Debug and profiling builds (the
 sample VPU-STAT, VIF1_STAT, GIF_STAT and D1_CHCR on every pass of `cmdbuf::WaitIdle`'s two spins
 and charge the cycles to `gpuVu`, `gpuGs`, `gpuDirect`, `gpuVif` or `gpuTail` (cmd_buffer.h
 has the rules, ported from doom3-bfg-ps2's 037606c). `gs::UploadTexture`'s PATH3 wait goes to
-`gpuDirect`. The triangle program adds four counts at VU qword 956 (`vuSlow`, `vuEmpty`,
+`gpuDirect`. The triangle program adds four counts at VU qword 956 (`vuSlow`, `vuRejected`,
 `vuFanned`, `vuCulled`; vu-microprograms.md), read and zeroed after each wait. The frame log
 gets the ten columns at the end of a row, after `sndPlay`.
 
@@ -648,7 +648,7 @@ gets the ten columns at the end of a row, after `sndPlay`.
   wait). `ps2_perftest 2` (`build/baselines/hires-sampler-perf2.flog`): serial GsWait 263 µs a
   frame, 99.5% `gpuVif`, the split summing to 101% of it (the last sample lands after the wait's
   own end); no-fill identical, since PCSX2 charges no fill; the VU counts identical across the
-  three passes (255 slow-path, 142 clipped to nothing, 160 fanned, 2294 back faces a 3D frame,
+  three passes (255 slow-path, 142 clipped to nothing, the column then `vuEmpty`, 160 fanned, 2294 back faces a 3D frame,
   of 4224 triangles), the demos being deterministic. The console run is what gives the split.
 - **The first console split (2026-11-28**, PAL console forced to NTSC, USB, profiling release,
   `ps2_perftest 2`; `build/console-hires-2026-11-28/frame_log1.txt`), over ~6950 3D frames a

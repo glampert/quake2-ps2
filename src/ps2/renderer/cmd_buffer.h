@@ -374,10 +374,10 @@ struct GpuStats
     u32 samples;               // passes of the spins
 
     // The triangle program's counts (textured_triangles.vusl's Counts).
-    u32 vuSlow;   // triangles that took the slow path: a corner past the guard band, or the warp
-    u32 vuEmpty;  // slow-path triangles the clipper left nothing of
-    u32 vuFanned; // triangles the clipper's fans sent in place of the slow ones
-    u32 vuCulled; // keyframe back faces dropped
+    u32 vuSlow;     // triangles that took the slow path: a corner past the guard band, or the warp
+    u32 vuRejected; // slow-path triangles dropped whole, their corners sharing an outside plane
+    u32 vuFanned;   // triangles the clipper's fans sent in place of the slow ones
+    u32 vuCulled;   // keyframe back faces dropped
 };
 
 // Everything since the last call, and starts again from zero. The frame log takes it once a

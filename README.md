@@ -795,7 +795,9 @@ the surrounding 2D packets left behind.
 in clip space, Sutherland-Hodgman against the near plane and the four guard-band sides, and
 fans the survivors out as triangles. The guard band is as wide as the GS 12.4 window
 coordinates allow, so only the roughly 2% of triangles that leave it are cut; the GS scissor
-does the on-screen trim. The far plane is judged but not cut, since it was never once
+does the on-screen trim. A triangle whose three corners are all outside one plane (behind the
+eye, or past one side of the band) is dropped before the clipper, which would leave nothing of
+it: in the demos, more than half of the triangles that reach the slow path. The far plane is judged but not cut, since it was never once
 straddled across the perf demos. The sky is the one thing still cut on the EE
 ([clip.h](src/ps2/renderer/clip.h)): its faces are single quads spanning ninety degrees.
 

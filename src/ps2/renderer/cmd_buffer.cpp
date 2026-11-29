@@ -715,10 +715,10 @@ Q_ALWAYS_INLINE u32 CountOf(const float value)
 void TakeVuCounts()
 {
     volatile float * const counts = VuCounts();
-    s_gpu.vuSlow   += CountOf(counts[0]);
-    s_gpu.vuEmpty  += CountOf(counts[1]);
-    s_gpu.vuFanned += CountOf(counts[2]);
-    s_gpu.vuCulled += CountOf(counts[3]);
+    s_gpu.vuSlow     += CountOf(counts[0]);
+    s_gpu.vuRejected += CountOf(counts[1]);
+    s_gpu.vuFanned   += CountOf(counts[2]);
+    s_gpu.vuCulled   += CountOf(counts[3]);
     counts[0] = 0.0f;
     counts[1] = 0.0f;
     counts[2] = 0.0f;

@@ -10,8 +10,11 @@ splits each frame's GsWait into five columns by what held the chain up while the
   gpuVif     VIF1 or the DMA still busy with nothing above
   gpuTail    all idle, the GS finishing its last primitives
 
-and adds the triangle program's counts: vuSlow (triangles that took the clip/warp path), vuEmpty
-(clipped to nothing), vuFanned (fan triangles sent instead) and vuCulled (back faces).
+and adds the triangle program's counts: vuSlow (triangles that took the clip/warp path),
+vuRejected (slow ones dropped whole, their corners sharing an outside plane), vuFanned (fan
+triangles sent instead) and vuCulled (back faces). Captures from before the reject carry vuEmpty
+(slow triangles clipped to nothing) instead, which is read in vuRejected's place: the terms the
+fit then gets differ, so don't compare a fit across the change.
 
 ps2_perftest 2 plays the demos three times, each pass opened by an FLOG#seg row: "pipelined"
 (the normal frame: most GPU work overlaps the EE and never reaches a wait), "serial" (every
@@ -38,7 +41,9 @@ sys.dont_write_bytecode = True
 from summarize_flog import extract, extract_segments
 
 GPU = ['gpuVu', 'gpuGs', 'gpuDirect', 'gpuVif', 'gpuTail']
-COUNTS = ['vuSlow', 'vuEmpty', 'vuFanned', 'vuCulled']
+COUNTS = ['vuSlow', 'vuRejected', 'vuFanned', 'vuCulled']
+# The column vuRejected replaced (before the clipper's reject): read in its place.
+OLD_COUNTS = {'vuEmpty': 'vuRejected'}
 FIT_TERMS = ['tris', 'batches', 'particles'] + COUNTS
 VU1_CYCLES_PER_US = 294.912
 
@@ -55,7 +60,7 @@ def load(path):
     hdr, lines, _, _, _ = extract(path)
     if hdr is None:
         sys.exit(f"{path}: no FLOG#hdr - not a frame-log capture")
-    cols = hdr.split(',')[1:]
+    cols = [OLD_COUNTS.get(c, c) for c in hdr.split(',')[1:]]
     missing = [c for c in GPU + COUNTS if c not in cols]
     if missing:
         sys.exit(f"{path}: no {', '.join(missing)} - not a GPU sampler build's capture")
@@ -104,7 +109,7 @@ def report_segment(name, rows):
     print(f"  tris {tris:.0f}  batches {statistics.mean(r['batches'] for r in view):.0f}"
           f"  particles {statistics.mean(r['particles'] for r in view):.0f}"
           f"  vuSlow {statistics.mean(r['vuSlow'] for r in view):.0f}"
-          f"  vuEmpty {statistics.mean(r['vuEmpty'] for r in view):.0f}"
+          f"  vuRejected {statistics.mean(r['vuRejected'] for r in view):.0f}"
           f"  vuFanned {statistics.mean(r['vuFanned'] for r in view):.0f}"
           f"  vuCulled {statistics.mean(r['vuCulled'] for r in view):.0f}")
     return {'frames': n, 'wait': wait, 'total': total, 'split': split, 'tris': tris}

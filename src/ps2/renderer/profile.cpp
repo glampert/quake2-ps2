@@ -188,7 +188,7 @@ struct FrameSample
     // the waits that found a chain in flight, and the triangle program's counts.
     u32 gpuCycles[cmdbuf::kNumGpuStates];
     u32 gpuWaits;
-    u32 vuSlow, vuEmpty, vuFanned, vuCulled;
+    u32 vuSlow, vuRejected, vuFanned, vuCulled;
 #endif // PS2_QUAKE_GPU_SAMPLER
 };
 
@@ -351,7 +351,7 @@ void WriteBatch()
                     "chainKB,chainKicks,chainDrains,sndFree,aioBytes,aioQ,sndQuery,sndPlay,"
                     "hrFields,hrPasses,hrLate,hrSkipped,hrBusy,hrWorst,hrAdopt,hrVsyncs,hrLines,hrRescue,hrCulled"
 #if PS2_QUAKE_GPU_SAMPLER
-                    ",gpuVu,gpuGs,gpuDirect,gpuVif,gpuTail,gpuWaits,vuSlow,vuEmpty,vuFanned,vuCulled"
+                    ",gpuVu,gpuGs,gpuDirect,gpuVif,gpuTail,gpuWaits,vuSlow,vuRejected,vuFanned,vuCulled"
 #endif // PS2_QUAKE_GPU_SAMPLER
                     "\n");
         Emit("FLOG#note,timings are microseconds\n");
@@ -364,7 +364,7 @@ void WriteBatch()
         Emit("FLOG#note,hrCulled is the triangles per-strip culling kept out of the passes since the last row (ps2_hires_cull), against tris times the passes a frame\n");
 #if PS2_QUAKE_GPU_SAMPLER
         Emit("FLOG#note,gpuVu..gpuTail split GsWait by what held the chain up (cmd_buffer.h); on a console only, PCSX2 charges nearly all of it to gpuVif\n");
-        Emit("FLOG#note,vuSlow vuEmpty vuFanned vuCulled are the triangle program's counts: slow-path triangles, those clipped to nothing, fan triangles sent, back faces culled\n");
+        Emit("FLOG#note,vuSlow vuRejected vuFanned vuCulled are the triangle program's counts: slow-path triangles, those of them dropped whole (corners sharing an outside plane), fan triangles sent, back faces culled\n");
         Emit("FLOG#note,FLOG#seg rows name the GPU measuring mode from that frame on (ps2_gs_serial, ps2_gs_nofill; in strip mode ps2_hires_cull for the second)\n");
 #endif // PS2_QUAKE_GPU_SAMPLER
     }
@@ -417,7 +417,7 @@ void WriteBatch()
                                 ",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
                                 ToMicrosec(s.gpuCycles[0]), ToMicrosec(s.gpuCycles[1]), ToMicrosec(s.gpuCycles[2]),
                                 ToMicrosec(s.gpuCycles[3]), ToMicrosec(s.gpuCycles[4]), s.gpuWaits,
-                                s.vuSlow, s.vuEmpty, s.vuFanned, s.vuCulled);
+                                s.vuSlow, s.vuRejected, s.vuFanned, s.vuCulled);
         }
 #endif // PS2_QUAKE_GPU_SAMPLER
 
@@ -563,10 +563,10 @@ void FrameLogCapture()
         s.gpuCycles[i] = static_cast<u32>(gpu.cycles[i]);
     }
     s.gpuWaits = gpu.waits;
-    s.vuSlow   = gpu.vuSlow;
-    s.vuEmpty  = gpu.vuEmpty;
-    s.vuFanned = gpu.vuFanned;
-    s.vuCulled = gpu.vuCulled;
+    s.vuSlow     = gpu.vuSlow;
+    s.vuRejected = gpu.vuRejected;
+    s.vuFanned   = gpu.vuFanned;
+    s.vuCulled   = gpu.vuCulled;
 #endif // PS2_QUAKE_GPU_SAMPLER
 }
 

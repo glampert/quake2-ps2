@@ -150,13 +150,13 @@ struct Scratch
 // each time it has waited a chain out. What the program does that the EE
 // cannot see from what it sent, and what its time per frame is fitted
 // against: triangles that took the slow path (a corner outside the guard
-// band, or the warp), the ones of those the clipper left nothing of, the
-// triangles the fans sent in their place, and the back faces culled. Floats,
-// as the VI registers are 16 bits.
+// band, or the warp), the ones of those dropped whole for sharing an
+// outside plane, the triangles the fans sent in their place, and the back
+// faces culled. Floats, as the VI registers are 16 bits.
 struct Counts
 {
     float slow;
-    float empty;
+    float rejected;
     float fanned;
     float culled;
 };
@@ -529,76 +529,100 @@ void main(layout(address = 0) uniform Frame frame,
             cursor -= 3;
             room += 3;
 
-            // Seeded into A when a corner is outside, straight into B
-            // when only the warp brings it here.
-            int16 seedAt = int16(ref<Corner>(clip.b));
+            // Corners that share an outside plane, a clip flag all three
+            // have, leave nothing: the passes would cut every corner away,
+            // or, for the far plane, which is judged but not cut, the fan
+            // would send them all with ADC set. Judged again here rather
+            // than kept from the transform, since clipbits() reads only the
+            // newest judgement: so the fast path pays nothing for it.
+            int16 shared = 0;
             if (outside < 0)
             {
-                seedAt = int16(ref<Corner>(clip.a));
+                clipflags k0 = clipw(pos0.xyz * frame.clipScale, pos0.w);
+                int16 e0 = clipbits(k0);
+                clipflags k1 = clipw(pos1.xyz * frame.clipScale, pos1.w);
+                int16 e1 = clipbits(k1);
+                clipflags k2 = clipw(pos2.xyz * frame.clipScale, pos2.w);
+                int16 e2 = clipbits(k2);
+                shared = e0 & e1 & e2;
             }
 
-            ref<Corner> seed = ref<Corner>(clip, seedAt);
-            seed[0].pos = pos0;  seed[0].stq = stq0;  seed[0].col = col0;
-            seed[1].pos = pos1;  seed[1].stq = stq1;  seed[1].col = col1;
-            seed[2].pos = pos2;  seed[2].stq = stq2;  seed[2].col = col2;
-            seed[3].pos = pos0;  seed[3].stq = stq0;  seed[3].col = col0;
-
-            #pragma barrier
-
-            if (warped)
+            if (shared != 0)
             {
-                warpCorners(frame, warp, batch, seed, stq0, stq1, stq2);
-            }
-
-            int16 count = 3;
-            if (outside < 0)
-            {
-                ref<Corner> bufferA = ref<Corner>(clip.a);
-                ref<Corner> bufferB = ref<Corner>(clip.b);
-                count = clipPass(frame, 3, bufferA, bufferB, ClipPlane::Near);
-                count = clipPass(frame, count, bufferB, bufferA, ClipPlane::PositiveX);
-                count = clipPass(frame, count, bufferA, bufferB, ClipPlane::NegativeX);
-                count = clipPass(frame, count, bufferB, bufferA, ClipPlane::PositiveY);
-                count = clipPass(frame, count, bufferA, bufferB, ClipPlane::NegativeY);
-            }
-
-            // Fan the survivors from corner 0.
-            int16 fans = count - 2;
 #if PS2_QUAKE_GPU_SAMPLER
-            if (fans > 0)
-            {
-                counts.fanned += float(fans);
+                counts.rejected += 1.0;
+#endif
             }
             else
             {
-                counts.empty += 1.0;
-            }
-#endif
-            if (fans > 0)
-            {
-                vec4 firstPos = clip.b[0].pos;
-                vec4 firstStq = clip.b[0].stq;
-                vec4 firstCol = clip.b[0].col;
-                ref<Corner> fan = ref<Corner>(clip.b) + 1;
-                do
+                // Seeded into A when a corner is outside, straight into B
+                // when only the warp brings it here.
+                int16 seedAt = int16(ref<Corner>(clip.b));
+                if (outside < 0)
                 {
-                    vec4 secondPos = fan.pos;
-                    vec4 secondStq = fan.stq;
-                    vec4 secondCol = fan.col;
-                    vec4 thirdPos = fan[1].pos;
-                    vec4 thirdStq = fan[1].stq;
-                    vec4 thirdCol = fan[1].col;
-                    clipflags j0 = clipw(firstPos.xyz * frame.clipScale, firstPos.w);
-                    clipflags j1 = clipw(secondPos.xyz * frame.clipScale, secondPos.w);
-                    clipflags j2 = clipw(thirdPos.xyz * frame.clipScale, thirdPos.w);
-                    int16 reject = adc(j0, j1, j2);
-                    emitTriangle(cursor, frame, firstPos, firstStq, firstCol, secondPos, secondStq,
-                                 secondCol, thirdPos, thirdStq, thirdCol, colorMode, reject);
-                    cursor += 3;
-                    room -= 3;
-                    fan += 1;
-                    fans--;
-                } while (fans > 0);
+                    seedAt = int16(ref<Corner>(clip.a));
+                }
+
+                ref<Corner> seed = ref<Corner>(clip, seedAt);
+                seed[0].pos = pos0;  seed[0].stq = stq0;  seed[0].col = col0;
+                seed[1].pos = pos1;  seed[1].stq = stq1;  seed[1].col = col1;
+                seed[2].pos = pos2;  seed[2].stq = stq2;  seed[2].col = col2;
+                seed[3].pos = pos0;  seed[3].stq = stq0;  seed[3].col = col0;
+
+                #pragma barrier
+
+                if (warped)
+                {
+                    warpCorners(frame, warp, batch, seed, stq0, stq1, stq2);
+                }
+
+                int16 count = 3;
+                if (outside < 0)
+                {
+                    ref<Corner> bufferA = ref<Corner>(clip.a);
+                    ref<Corner> bufferB = ref<Corner>(clip.b);
+                    count = clipPass(frame, 3, bufferA, bufferB, ClipPlane::Near);
+                    count = clipPass(frame, count, bufferB, bufferA, ClipPlane::PositiveX);
+                    count = clipPass(frame, count, bufferA, bufferB, ClipPlane::NegativeX);
+                    count = clipPass(frame, count, bufferB, bufferA, ClipPlane::PositiveY);
+                    count = clipPass(frame, count, bufferA, bufferB, ClipPlane::NegativeY);
+                }
+
+                // Fan the survivors from corner 0.
+                int16 fans = count - 2;
+#if PS2_QUAKE_GPU_SAMPLER
+                if (fans > 0)
+                {
+                    counts.fanned += float(fans);
+                }
+#endif
+                if (fans > 0)
+                {
+                    vec4 firstPos = clip.b[0].pos;
+                    vec4 firstStq = clip.b[0].stq;
+                    vec4 firstCol = clip.b[0].col;
+                    ref<Corner> fan = ref<Corner>(clip.b) + 1;
+                    do
+                    {
+                        vec4 secondPos = fan.pos;
+                        vec4 secondStq = fan.stq;
+                        vec4 secondCol = fan.col;
+                        vec4 thirdPos = fan[1].pos;
+                        vec4 thirdStq = fan[1].stq;
+                        vec4 thirdCol = fan[1].col;
+                        clipflags j0 = clipw(firstPos.xyz * frame.clipScale, firstPos.w);
+                        clipflags j1 = clipw(secondPos.xyz * frame.clipScale, secondPos.w);
+                        clipflags j2 = clipw(thirdPos.xyz * frame.clipScale, thirdPos.w);
+                        int16 reject = adc(j0, j1, j2);
+                        emitTriangle(cursor, frame, firstPos, firstStq, firstCol, secondPos,
+                                     secondStq, secondCol, thirdPos, thirdStq, thirdCol, colorMode,
+                                     reject);
+                        cursor += 3;
+                        room -= 3;
+                        fan += 1;
+                        fans--;
+                    } while (fans > 0);
+                }
             }
         }
     } while (left != 0);

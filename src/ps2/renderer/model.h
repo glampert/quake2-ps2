@@ -191,6 +191,11 @@ struct ModelSurface
     SurfaceFlags flags; // u8-backed; see the enum.
     u8 styles[kMaxLightmaps];
 
+    // Strip mode's per-strip culling: the strips this frame's view reaches the surface in
+    // (rs::StripClassifier), set by the world walk when it chains the surface. The padding byte
+    // ahead of 'polys', so the struct keeps its size. Read only by the world's chain passes.
+    u8 strips;
+
 
     ModelPoly * polys; // multiple if warped.
     const ModelSurface * textureChain;

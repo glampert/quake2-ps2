@@ -37,6 +37,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <dma_tags.h>
 #include <gif_tags.h>
 #include <gs_gp.h>
 #include <packet2.h>
@@ -1322,8 +1323,44 @@ void AddParticleChunk(const ParticleHead & head, const vu1::ParticleVertex * par
 
 } // namespace
 
+// Strip mode: puts a skip tag at the head of a draw that reaches only some strips (see
+// hires::AddSkipRegion), a CNT of no qwords until a pass writes it, and returns it; null for a draw
+// every pass runs, which is every draw outside strip mode. After FlushPending2D, so no tag is open.
+//
+// The draw's own first Reserve may still move the chain on into the overflow block after this:
+// then the tag's next qword is the NEXT that links to it, and a skip lands past both.
+Q_ALWAYS_INLINE u64 * OpenStripRegion(const u32 strips)
+{
+    if (strips == hires::kAllStrips)
+    {
+        return nullptr;
+    }
+    const u32 layout = hires::LayoutStrips();
+    if ((strips & layout) == layout)
+    {
+        return nullptr;
+    }
+
+    EnsureSpace(kStripSkipQwords);
+    packet2_t * const pkt = Packet();
+    qword_t * const tag = pkt->next;
+    tag->dw[0] = DMATAG(0u, 0, DMA_TAG_CNT, 0, 0, 0);
+    tag->dw[1] = 0; // two VIF NOPs, which TTE hands the VIF whether the tag steps or skips
+    pkt->next = tag + kStripSkipQwords;
+    return &tag->dw[0];
+}
+
+// Closes it: a skip goes to where the next tag lands, past the draw's last.
+Q_ALWAYS_INLINE void CloseStripRegion(u64 * const tag, const u32 strips, const int vertCount)
+{
+    if (tag != nullptr)
+    {
+        hires::AddSkipRegion(tag, Packet()->next, strips, static_cast<u32>(vertCount / 3));
+    }
+}
+
 void DrawTriangles(const math::Mat4 & mvp, const tex::Texture & texture,
-                   const vu1::DrawVertex * verts, int vertCount, DrawFlags flags)
+                   const vu1::DrawVertex * verts, int vertCount, DrawFlags flags, const u32 strips)
 {
     PS2_AssertMsg(vertCount > 0 && (vertCount % 3) == 0, "DrawTriangles wants whole triangles!");
     PS2_AssertMsg((reinterpret_cast<std::uintptr_t>(verts) & 15u) == 0, "Vertex data must be 16-byte aligned!");
@@ -1338,6 +1375,8 @@ void DrawTriangles(const math::Mat4 & mvp, const tex::Texture & texture,
     const ChunkHead head = MakeTriangleChunkHead(texture, s_drawCtx, flags);
     const vu1::ProgramAddr program = vu1::ProgramAddress(vu1::Program::TexturedTriangles);
 
+    u64 * const skipTag = OpenStripRegion(strips);
+
     // One chunk per VU run; the double buffer overlaps each unpack with the previous transform.
     for (int firstVert = 0; firstVert < vertCount; firstVert += vu1::kMaxVertsPerBatch)
     {
@@ -1347,13 +1386,15 @@ void DrawTriangles(const math::Mat4 & mvp, const tex::Texture & texture,
         const int chunkVerts = (remaining < vu1::kMaxVertsPerBatch) ? remaining : vu1::kMaxVertsPerBatch;
         AddBatchChunk(head, verts + firstVert, chunkVerts, program);
     }
+
+    CloseStripRegion(skipTag, strips, vertCount);
 }
 
 void DrawLerpedTriangles(const math::Mat4 & mvp, const tex::Texture & texture,
                          const math::Vec3 & frontv, const math::Vec3 & backv,
                          const math::Vec4 & shadeLight, const vu1::LerpPosChunk * posChunks,
                          const vu1::LerpDrawAttrib * attribs, int vertCount,
-                         FaceCull faceCull, DrawFlags flags)
+                         FaceCull faceCull, DrawFlags flags, const u32 strips)
 {
     PS2_AssertMsg(vertCount > 0 && (vertCount % 3) == 0, "DrawLerpedTriangles wants whole triangles!");
     PS2_AssertMsg((reinterpret_cast<std::uintptr_t>(posChunks) & 15u) == 0, "Position chunks must be 16-byte aligned!");
@@ -1384,6 +1425,8 @@ void DrawLerpedTriangles(const math::Mat4 & mvp, const tex::Texture & texture,
     const ChunkHead head = MakeLerpChunkHead(texture, s_drawCtx, flags);
     const vu1::ProgramAddr program = vu1::ProgramAddress(vu1::Program::TexturedTriangles);
 
+    u64 * const skipTag = OpenStripRegion(strips);
+
     for (int firstVert = 0, c = 0; firstVert < vertCount; firstVert += vu1::kMaxLerpVertsPerBatch, ++c)
     {
         ReserveChunk(kLerpChunkChainQwords, mvp, flags, /*firstChunk=*/firstVert == 0, &lerp);
@@ -1393,6 +1436,8 @@ void DrawLerpedTriangles(const math::Mat4 & mvp, const tex::Texture & texture,
 
         AddLerpBatchChunk(head, posChunks[c], attribs + firstVert, chunkVerts, program);
     }
+
+    CloseStripRegion(skipTag, strips, vertCount);
 }
 
 void DrawParticles(const math::Mat4 & mvp, const tex::Texture & texture,

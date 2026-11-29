@@ -150,6 +150,30 @@ constexpr int kMaxChainTextures = static_cast<int>(tex::kMaxTextures);
 static const tex::Texture * s_chainTextures[kMaxChainTextures];
 static int s_chainTextureCount = 0;
 
+// Strip mode's per-strip culling for the world (rs::StripClassifier): set up for the frame's
+// view-projection by RenderWorldModel, used by RecursiveWorldNode to tag each opaque surface with
+// the strips it reaches (ModelSurface::strips), and by the two chain passes to draw each texture's
+// and atlas's surfaces in one batch per set of strips, each skipped by the passes of the others.
+// Disabled outside strip mode, which leaves the chains as one batch each.
+static rs::StripClassifier s_worldStrips;
+
+// The strips a surface reaches, from its polygons' corners: exact for the convex polygon, so a wall
+// wholly inside one strip draws in that strip's pass only.
+Q_ALWAYS_INLINE u8 SurfaceStrips(const mod::ModelSurface & surf)
+{
+    s_worldStrips.Begin();
+    for (const mod::ModelPoly * poly = surf.polys; poly != nullptr; poly = poly->next)
+    {
+        const mod::PolyVertex * const verts = poly->vertexes;
+        const int numVerts = poly->numVerts;
+        for (int v = 0; v < numVerts; ++v)
+        {
+            s_worldStrips.Add(verts[v].position.x, verts[v].position.y, verts[v].position.z);
+        }
+    }
+    return static_cast<u8>(s_worldStrips.Strips());
+}
+
 // Surfaces with transparency (glass, water, lava, slime), collected while
 // walking the BSP and while drawing brush model entities, then drawn last by
 // RenderAlphaSurfaces over the finished opaque scene.
@@ -794,6 +818,11 @@ void RecursiveWorldNode(const refdef_t & viewDef, const mod::ModelInstance & wor
         surf->textureChain    = texture->textureChain;
         texture->textureChain = surf;
 
+        if (s_worldStrips.Enabled())
+        {
+            surf->strips = SurfaceStrips(*surf);
+        }
+
         // Rebuild the surface's luxels if its lighting moved since they were
         // baked, and thread it onto its atlas's chain for the lightmap pass.
         // Here rather than at draw time because this walk reaches each visible
@@ -1204,6 +1233,10 @@ void DrawTextureChains(const SurfaceDrawState & base)
     // or the chroma switched off - wants a colour the vertex does not hold.
     state.bakedVertices = tinted && (state.rgba == kFullBright);
 
+    // Strip mode: the world's surfaces carry the strips they reach (RecursiveWorldNode), and each
+    // texture draws one batch per set of strips. A brush model's never had theirs set.
+    const bool byStrips = (base.mvp == &s_viewProjMatrix) && s_worldStrips.Enabled();
+
     for (int i = 0; i < s_chainTextureCount; ++i)
     {
         const tex::Texture * texture = s_chainTextures[i];
@@ -1211,21 +1244,57 @@ void DrawTextureChains(const SurfaceDrawState & base)
         // Flushes what the previous chain gathered, under its own texture.
         ApplyDrawState(state, *texture);
 
-        for (const mod::ModelSurface * surf = texture->textureChain; surf != nullptr; surf = surf->textureChain)
+        if (!byStrips)
         {
-            // Unlightmapped here means sky: RecursiveWorldNode sends turbulent
-            // and translucent faces down the alpha pass instead.
-            state.lightmapTint = tinted && (surf->lightmapTextureNum != mod::kNotLightmapped);
-
-            for (const mod::ModelPoly * poly = surf->polys; poly != nullptr; poly = poly->next)
+            for (const mod::ModelSurface * surf = texture->textureChain; surf != nullptr; surf = surf->textureChain)
             {
-                GatherPolyTriangles(*poly, state);
+                // Unlightmapped here means sky: RecursiveWorldNode sends turbulent
+                // and translucent faces down the alpha pass instead.
+                state.lightmapTint = tinted && (surf->lightmapTextureNum != mod::kNotLightmapped);
+
+                for (const mod::ModelPoly * poly = surf->polys; poly != nullptr; poly = poly->next)
+                {
+                    GatherPolyTriangles(*poly, state);
+                }
+            }
+        }
+        else
+        {
+            // Which sets of strips the chain holds, then the chain once per set: a pointer walk a
+            // set, against a batch's VU work in every pass for the whole chain otherwise.
+            u32 sets = 0;
+            for (const mod::ModelSurface * surf = texture->textureChain; surf != nullptr; surf = surf->textureChain)
+            {
+                PS2_AssertMsg(surf->strips != 0, "A world surface the walk never classified!");
+                sets |= 1u << surf->strips;
+            }
+            for (u32 strips = 1; strips <= hires::kAllStrips; ++strips)
+            {
+                if ((sets & (1u << strips)) == 0)
+                {
+                    continue;
+                }
+                state.stream->SetStrips(strips);
+                for (const mod::ModelSurface * surf = texture->textureChain; surf != nullptr; surf = surf->textureChain)
+                {
+                    if (surf->strips != strips)
+                    {
+                        continue;
+                    }
+                    state.lightmapTint = tinted && (surf->lightmapTextureNum != mod::kNotLightmapped);
+                    for (const mod::ModelPoly * poly = surf->polys; poly != nullptr; poly = poly->next)
+                    {
+                        GatherPolyTriangles(*poly, state);
+                    }
+                }
             }
         }
 
         texture->textureChain = nullptr; // Reset for the next frame.
     }
 
+    // Whatever comes next on this stream draws in every strip.
+    state.stream->SetStrips(hires::kAllStrips);
     rs::Submit(*state.stream);
     s_chainTextureCount = 0;
 }
@@ -1285,6 +1354,9 @@ void DrawLightmapChains(const SurfaceDrawState & base)
     // flattens the colour as it copies.
     state.bakedVertices = true;
 
+    // As DrawTextureChains: one batch per atlas and set of strips in strip mode.
+    const bool byStrips = (base.mvp == &s_viewProjMatrix) && s_worldStrips.Enabled();
+
     const int numLightmaps = lm::NumAtlases();
     for (int i = 0; i < numLightmaps; ++i)
     {
@@ -1297,15 +1369,46 @@ void DrawLightmapChains(const SurfaceDrawState & base)
         const tex::Texture & atlas = lm::AtlasTexture(i);
         ApplyDrawState(state, atlas);
 
+        if (!byStrips)
+        {
+            for (const mod::ModelSurface * surf = chain; surf != nullptr; surf = surf->lightmapChain)
+            {
+                for (const mod::ModelPoly * poly = surf->polys; poly != nullptr; poly = poly->next)
+                {
+                    GatherPolyTriangles(*poly, state);
+                }
+            }
+            continue;
+        }
+
+        u32 sets = 0;
         for (const mod::ModelSurface * surf = chain; surf != nullptr; surf = surf->lightmapChain)
         {
-            for (const mod::ModelPoly * poly = surf->polys; poly != nullptr; poly = poly->next)
+            PS2_AssertMsg(surf->strips != 0, "A world surface the walk never classified!");
+            sets |= 1u << surf->strips;
+        }
+        for (u32 strips = 1; strips <= hires::kAllStrips; ++strips)
+        {
+            if ((sets & (1u << strips)) == 0)
             {
-                GatherPolyTriangles(*poly, state);
+                continue;
+            }
+            state.stream->SetStrips(strips);
+            for (const mod::ModelSurface * surf = chain; surf != nullptr; surf = surf->lightmapChain)
+            {
+                if (surf->strips != strips)
+                {
+                    continue;
+                }
+                for (const mod::ModelPoly * poly = surf->polys; poly != nullptr; poly = poly->next)
+                {
+                    GatherPolyTriangles(*poly, state);
+                }
             }
         }
     }
 
+    state.stream->SetStrips(hires::kAllStrips);
     rs::Submit(*state.stream);
     lm::ClearChains();
 }
@@ -1701,6 +1804,9 @@ void RenderWorldModel(const refdef_t & viewDef)
 
     const mod::ModelInstance * const world = mod::GetWorldModel();
     PS2_AssertMsg(world != nullptr, "RenderFrame without a world model!");
+
+    // Strip mode: the walk below tags each surface with the strips it reaches.
+    s_worldStrips.Init(s_viewProjMatrix);
 
     // World visibility pass (bsp traversal):
     {

@@ -160,7 +160,32 @@ The README's "Rendering" section is the architecture overview. The renderer file
     that masks a GS interrupt for a while must too.
   - **A world load copies the replayed chain to the heap** (`hires::LendHalves`, tag `HiRes`),
     relocating its NEXT and REF addresses, before the halves become the lump scratch; it is freed
-    at the next `rs::BeginFrame` after a new frame takes over.
+    at the next `rs::BeginFrame` after a new frame takes over. The copy's skip tags are reset to
+    steps before the walk (a NEXT left by the last pass would carry the walk past a draw's tags)
+    and its skip regions rebased.
+  - **Per-strip culling** (`ps2_hires_cull`, 2026-11-29). A draw that reaches only some strips
+    starts with a skip tag (`rs::OpenStripRegion`, one qword, `kStripSkipQwords` in every
+    `*ChainCost`), recorded by `hires::AddSkipRegion` with the chain address just past the draw;
+    before each pass `PatchSkips` writes a CNT of no qwords (step onto the draw) or a NEXT past
+    it, uncached, as the ZBUF fixups are. The masks come from `rs::StripClassifier`: a sign test
+    of y - k·w against each strip line's plane through the eye, a 2-row margin either side, which
+    is exact for a convex set and conservative for one straddling the eye. The world walk
+    classifies each opaque surface by its polygon's corners (`ModelSurface::strips`, the struct's
+    padding byte), the texture and lightmap chains draw one batch per set of strips, an alias
+    model takes its two keyframes' box (its shadow, which lies outside the box, every strip).
+    What it asks of new code: **a skipped draw must leave nothing a later one relies on**. Each
+    draw re-uploads its VU constants (`BeginDrawChain` at its first chunk) and each chunk carries
+    its GS state block, so draws are self-contained; state written between draws (2D sections,
+    TEST) is outside any region. A new draw path gets every strip unless it passes a mask.
+    PCSX2 720p `ps2_perftest 2` (`build/baselines/hires-cull-720p-perf2.emulog.txt`): each pass
+    replays 49% of the frame's triangles (1988 of 4096; 1.46 strips a triangle), 82 batches a
+    frame against 54, and three culled/unculled screenshot pairs of the same frame matched in every
+    pixel. The EE pays for it: View 3344 → 4122 µs a frame (debug), of which BspWalk +407 (the
+    classification, ~1.5 µs a surface over 273), TexChains +202 and LmChains +103 (the extra
+    batches and the chain walked once per set), Entities +65. Pairs at 1080i and at 720p with 2
+    strips matched too. NTSC, where nothing classifies, against the branch's capture before it
+    (`hires-cull-ntsc-perf1.flog` against `hires-ntsc-after-perf1.flog`): every column within
+    ±1.5%, View +0.7%, the same frames and draw counts.
   - **GS privileged registers are write-only**: DISPLAY's DY is worked out again from
     `video::DtvDisplay`, not read back (reading DISPLAY2 gave pass lines past the frame's end).
   - **PCSX2 gives 720p NTSC's 525 lines a frame** (its log shows the rate as `??.???`) where a

@@ -84,6 +84,29 @@ static FixupList * s_fixups = nullptr; // [3]
 static int s_numFixups[3] = {};
 static int   s_buildHalf    = 0;
 
+// The draws each half's chain lets the passes skip (AddSkipRegion), and the copy's: one per draw
+// that reaches fewer than every strip. The world splits each texture's and atlas's surfaces by the
+// strips they reach, so a frame has a few hundred. One past the list draws in every pass, the tag
+// left a CNT: a frame that ran out costs time, never a picture. From the heap with the fixups.
+struct SkipRegion
+{
+    u64 * tag;      // the tag's low 64 bits, in the chain
+    u32   endAddr;  // the DMA address a skip goes to
+    u16   strips;
+    u16   tris;
+};
+constexpr int kMaxSkipRegions = 1024;
+using SkipList = SkipRegion[kMaxSkipRegions];
+static SkipList * s_skips = nullptr; // [3]
+static int s_numSkips[3] = {};
+
+// ps2_hires_cull: per-strip culling, on by default; 0 replays every draw in every pass, for an A/B
+// (ps2_perftest 2's second segment in strip mode).
+static const cvar_t * s_cullCvar = nullptr;
+
+// A skip tag that steps onto its draw: CNT, no qwords, so the next qword is the draw's first tag.
+constexpr u64 kStepTag = DMATAG(0u, 0, DMA_TAG_CNT, 0, 0, 0);
+
 // LendHalves's copy, and whether the passes have moved on from it (ReleaseCopy frees it then).
 static void *        s_copy        = nullptr;
 static u32           s_copyBytes   = 0;
@@ -268,6 +291,34 @@ void PatchFixups(const int pass)
     }
 }
 
+// Points every skip tag of the replayed chain onto its draw or past it, for 'pass'. Uncached, as
+// the fixups are.
+void PatchSkips(const int pass)
+{
+    // ps2_hires_cull 0 also undoes a frame built while it was on: the A/B starts at once, and a
+    // screenshot with it off shows the same frame drawn whole.
+    const u32 bit   = CullEnabled() ? (1u << pass) : kAllStrips;
+    const int half  = s_replay.half;
+    const int count = s_numSkips[half];
+    const SkipRegion * const regions = s_skips[half];
+    u32 culled = 0;
+    for (int i = 0; i < count; ++i)
+    {
+        const SkipRegion & r = regions[i];
+        volatile u64 * const tag = reinterpret_cast<volatile u64 *>(UNCACHED_SEG(r.tag));
+        if ((r.strips & bit) != 0)
+        {
+            *tag = kStepTag; // reaches the pass's strip, or culling is off
+        }
+        else
+        {
+            *tag = DMATAG(0u, 0, DMA_TAG_NEXT, 0, r.endAddr, 0);
+            culled += r.tris;
+        }
+    }
+    s_stats.culledTris += culled;
+}
+
 // ------------------------------------------------------------------------------------------------
 // Passes
 // ------------------------------------------------------------------------------------------------
@@ -344,6 +395,7 @@ void SendPass(const int pass)
     u64 * const prologue = s_prologue[s_prologueSlot];
     const int qwords = BuildPrologue(prologue, pass);
     PatchFixups(pass);
+    PatchSkips(pass);
 
     *GS_REG_CSR = 2; // clear FINISH, so the handler's is this pass's
     s_passStart    = ReadCycles();
@@ -613,6 +665,7 @@ bool Configure(const video::Output output, int passes)
     l.stripRows = ((rows + kPageRows - 1) / kPageRows) * kPageRows;
 
     s_fixups = static_cast<FixupList *>(heap::Alloc(3u * sizeof(FixupList), heap::MemTag::HiRes));
+    s_skips  = static_cast<SkipList *>(heap::Alloc(3u * sizeof(SkipList), heap::MemTag::HiRes));
 
     const int stripWords = (l.stripRows * l.width * 2) / 4;
     l.baseWords = 0;
@@ -682,6 +735,7 @@ void Start(const u64 pixelTests)
 
     // Not archived: an A/B switch for the line counting (set it in the config before a run).
     s_useTimer = (Cvar_Get("ps2_hires_timer", "1", 0)->value != 0.0f);
+    s_cullCvar = Cvar_Get("ps2_hires_cull", "1", 0);
 
     ee_sema_t sema  = {};
     sema.init_count = 0;
@@ -759,6 +813,31 @@ void BeginBuild(const int half)
 {
     s_buildHalf = half;
     s_numFixups[half] = 0;
+    s_numSkips[half]  = 0;
+}
+
+u32 LayoutStrips()
+{
+    return (1u << s_layout.passes) - 1u;
+}
+
+bool CullEnabled()
+{
+    return s_cullCvar != nullptr && s_cullCvar->value != 0.0f;
+}
+
+void AddSkipRegion(u64 * const skipTag, const void * const end, const u32 strips, const u32 tris)
+{
+    int & count = s_numSkips[s_buildHalf];
+    if (count >= kMaxSkipRegions) [[unlikely]]
+    {
+        return; // the tag stays a CNT: this draw runs in every pass
+    }
+    SkipRegion & r = s_skips[s_buildHalf][count++];
+    r.tag     = skipTag;
+    r.endAddr = static_cast<u32>(reinterpret_cast<std::uintptr_t>(end) & 0x0FFFFFFFu);
+    r.strips  = static_cast<u16>(strips);
+    r.tris    = static_cast<u16>((tris < 0xFFFFu) ? tris : 0xFFFFu);
 }
 
 void AddZbufFixup(u64 * const zbufValue)
@@ -829,6 +908,37 @@ void LendHalves(const void * const halfBase0, const void * const halfBase1, cons
         return;
     }
     std::memcpy(copy, base, bytes);
+
+    // Its skip regions, moved to the copy, every tag stepping onto its draw: the walk below must
+    // see every tag the chain has, and a skip left a NEXT by the last pass would carry it past the
+    // draw's. The passes write them again for the copy. A draw ending outside the copy (it can't,
+    // a loading screen never overflows its half) would stay a CNT and run in every pass.
+    {
+        const int skips = s_numSkips[frame.half];
+        int kept = 0;
+        for (int i = 0; i < skips; ++i)
+        {
+            const SkipRegion & from = s_skips[frame.half][i];
+            const u8 * const tag = static_cast<const u8 *>(static_cast<const void *>(from.tag));
+            if (tag < base || tag >= base + bytes)
+            {
+                continue; // in an overflow block, which the copy doesn't take (the walk gives up)
+            }
+            u64 * const copyTag = static_cast<u64 *>(static_cast<void *>(static_cast<u8 *>(copy) + (tag - base)));
+            *copyTag = kStepTag;
+
+            const u32 baseAddr = static_cast<u32>(reinterpret_cast<std::uintptr_t>(base) & 0x0FFFFFFFu);
+            if (from.endAddr >= baseAddr && from.endAddr < baseAddr + bytes)
+            {
+                SkipRegion & to = s_skips[kCopyHalf][kept++];
+                to = from;
+                to.tag     = copyTag;
+                to.endAddr = static_cast<u32>(reinterpret_cast<std::uintptr_t>(copy) & 0x0FFFFFFFu)
+                           + (from.endAddr - baseAddr);
+            }
+        }
+        s_numSkips[kCopyHalf] = kept;
+    }
 
     // Walk the chain as the DMAC would and move every address that points into the half - the NEXT
     // tags that skip a committed allocation, the REFs of data the frame built beside its tags - to

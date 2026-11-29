@@ -29,6 +29,7 @@
 #include "ps2/tests/test_quit.h"
 #if PS2_QUAKE_PROFILE
 #include "ps2/renderer/profile.h"
+#include "ps2/renderer/hi_res.h"
 #endif // PS2_QUAKE_PROFILE
 
 #include <cstdio>
@@ -57,17 +58,22 @@ constexpr const char * kSequence[] = { "demo1.dm2", "demo2.dm2", "eou1_.cin", "n
 // pass under an FLOG#seg row named as below (frame_log/gpu_split.py groups rows by it).
 constexpr int kGpuRunItems = 2;
 
+//
+// Strip mode (720p, 1080i) never kicks a chain at EndFrame, so ps2_gs_serial changes nothing there:
+// its pass is per-strip culling's A/B instead, with ps2_hires_cull 0, and the no-fill pass culls.
 struct GpuPass
 {
     const char * label;
-    const char * serial; // ps2_gs_serial
-    const char * noFill; // ps2_gs_nofill
+    const char * stripLabel; // the label in strip mode
+    const char * serial;     // ps2_gs_serial
+    const char * noFill;     // ps2_gs_nofill
+    const char * hiresCull;  // ps2_hires_cull
 };
 
 constexpr GpuPass kGpuPasses[] = {
-    { "pipelined",     "0", "0" },
-    { "serial",        "1", "0" },
-    { "serial-nofill", "1", "1" },
+    { "pipelined",     "culled",        "0", "0", "1" },
+    { "serial",        "unculled",      "1", "0", "0" },
+    { "serial-nofill", "culled-nofill", "1", "1", "1" },
 };
 #endif // PS2_QUAKE_GPU_SAMPLER
 
@@ -162,10 +168,16 @@ int ItemCount()
 void BeginGpuPass()
 {
     const GpuPass & pass = kGpuPasses[s_gpuPass];
+    const bool strips = ps2::hires::Running();
+    const char * const label = strips ? pass.stripLabel : pass.label;
     Cvar_Set("ps2_gs_serial", pass.serial);
     Cvar_Set("ps2_gs_nofill", pass.noFill);
-    ps2::debug::FrameLogMarkSegment(pass.label);
-    Com_Printf("PerfRun: GPU pass %d/%d, %s\n", s_gpuPass + 1, ArrayLength(kGpuPasses), pass.label);
+    if (strips)
+    {
+        Cvar_Set("ps2_hires_cull", pass.hiresCull);
+    }
+    ps2::debug::FrameLogMarkSegment(label);
+    Com_Printf("PerfRun: GPU pass %d/%d, %s\n", s_gpuPass + 1, ArrayLength(kGpuPasses), label);
 }
 #endif // PS2_QUAKE_GPU_SAMPLER
 
@@ -247,6 +259,10 @@ void NextDemoOrFinish()
         // Neither is archived, and both default to off: back to normal frames.
         Cvar_Set("ps2_gs_serial", "0");
         Cvar_Set("ps2_gs_nofill", "0");
+        if (ps2::hires::Running())
+        {
+            Cvar_Set("ps2_hires_cull", "1");
+        }
     }
 #endif // PS2_QUAKE_GPU_SAMPLER
 

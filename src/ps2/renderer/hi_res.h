@@ -144,6 +144,31 @@ void LockGs();
 void UnlockGs();
 
 // ------------------------------------------------------------------------------------------------
+// Per-strip culling
+// ------------------------------------------------------------------------------------------------
+
+// Every pass replays the whole chain, so without help each one pays VU1 for the whole frame's
+// triangles, though it draws a strip of them. A draw that can only reach some strips gets a DMA tag
+// at its head (rs puts it there): a CNT of no qwords, which steps onto the draw, or a NEXT past
+// it. Before each pass the engine writes one or the other into every such tag, as it does ZBP into
+// the ZBUF fixups, so the draw's VU work is spent only in the passes whose strip it reaches.
+//
+// A draw's strips are a mask, bit i for strip i (rs::StripClassifier works them out). kAllStrips
+// stands for every strip of any layout, which is what a draw nothing has classified reaches.
+constexpr u32 kAllStrips = (1u << kMaxPasses) - 1u;
+
+// The mask of the layout's own strips: (1 << passes) - 1. A draw whose mask covers it needs no tag.
+u32 LayoutStrips();
+
+// True when draws should be classified this frame: the engine running and ps2_hires_cull on.
+bool CullEnabled();
+
+// Records a draw the passes may skip. 'skipTag' is the qword rs reserved at its head (its low
+// 64 bits are the tag; the high ones stay VIF NOPs), 'end' the chain address of the tag right after
+// its last one, 'strips' those it reaches and 'tris' its triangles, for the stats.
+void AddSkipRegion(u64 * skipTag, const void * end, u32 strips, u32 tris);
+
+// ------------------------------------------------------------------------------------------------
 // Statistics (the frame log's strip columns)
 // ------------------------------------------------------------------------------------------------
 
@@ -159,6 +184,7 @@ struct Stats
     u32 vsyncs;        // VSINTs: one a frame at 720p, a field at 1080i
     u32 fieldLines;    // HSINTs counted between the last two of them: the mode's lines a field
     u32 rescues;       // GS events the timer found pending with no interrupt to come (GsHandler)
+    u32 culledTris;    // triangles the passes skipped (per-strip culling), summed over the passes
 };
 
 // Everything since the last call, and starts again from zero.

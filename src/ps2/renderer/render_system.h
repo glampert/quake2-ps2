@@ -15,6 +15,7 @@
 #include "ps2/renderer/gs.h"
 #include "ps2/renderer/vu1.h"
 #include "ps2/renderer/cmd_buffer.h"
+#include "ps2/renderer/hi_res.h"
 
 namespace ps2::tex { struct Texture; }
 
@@ -86,6 +87,103 @@ constexpr float CullSignFor(const FaceCull cull)
          : (cull == FaceCull::Positive) ? -kCullSignScale
                                         :  0.0f;
 }
+
+// ------------------------------------------------------------------------------------------------
+// Strip classification (strip mode's per-strip culling, hi_res.h)
+// ------------------------------------------------------------------------------------------------
+
+// Which of strip mode's strips a convex piece of geometry can reach, from its points under 'mvp',
+// without dividing by w.
+//
+// The microprogram maps clip space to the framebuffer row H/2 + 2048 * y / w (gsOffset and
+// gsScale, BeginDrawChain), so the line between strips b and b+1, at row R, is where
+// y / w = k = (R - H/2) / 2048. For a point in front of the eye (w > 0) that is the sign of
+// y - k * w, which is a plane through the eye in the geometry's own space. The test takes the
+// sign whatever w is: if every point of a convex set lies on the side of the plane above the line,
+// so does all of the set, and every part of it the camera sees draws above it. A set straddling
+// the eye can only be called into a strip it misses, never out of one it reaches. Each line is
+// tested twice, a margin either side, for the GS's rounding and 1080i's half-row field offset.
+//
+// Outside strip mode, or with ps2_hires_cull 0, Init leaves no lines and every set reaches every
+// strip.
+class StripClassifier final
+{
+public:
+    void Init(const math::Mat4 & mvp)
+    {
+        m_lines = 0;
+        if (!hires::CullEnabled())
+        {
+            return;
+        }
+
+        // The row-vector convention: clip.j = x * m[0][j] + y * m[1][j] + z * m[2][j] + m[3][j].
+        for (int i = 0; i < 4; ++i)
+        {
+            m_rowY[i] = mvp.m[i][1];
+            m_rowW[i] = mvp.m[i][3];
+        }
+
+        const hires::Layout & layout = hires::Get();
+        const float halfHeight = static_cast<float>(gs::Height()) * 0.5f;
+        for (int b = 0; b < layout.passes - 1; ++b)
+        {
+            const float row = static_cast<float>((b + 1) * layout.stripRows);
+            m_kAbove[b] = (row + kMarginRows - halfHeight) * (1.0f / 2048.0f);
+            m_kBelow[b] = (row - kMarginRows - halfHeight) * (1.0f / 2048.0f);
+        }
+        m_lines = layout.passes - 1;
+    }
+
+    // Whether Init left anything to test: when not, a caller can skip Add and take kAllStrips.
+    Q_ALWAYS_INLINE bool Enabled() const { return m_lines > 0; }
+
+    // Starts a set.
+    Q_ALWAYS_INLINE void Begin()
+    {
+        m_above = 0;
+        m_below = 0;
+    }
+
+    Q_ALWAYS_INLINE void Add(const float x, const float y, const float z)
+    {
+        const float cy = (x * m_rowY[0]) + (y * m_rowY[1]) + (z * m_rowY[2]) + m_rowY[3];
+        const float cw = (x * m_rowW[0]) + (y * m_rowW[1]) + (z * m_rowW[2]) + m_rowW[3];
+        for (int b = 0; b < m_lines; ++b)
+        {
+            m_above |= (cy < (m_kAbove[b] * cw)) ? (1u << b) : 0u;
+            m_below |= (cy > (m_kBelow[b] * cw)) ? (1u << b) : 0u;
+        }
+    }
+
+    // The strips the set since Begin reaches: strip s lies under line s-1 and over line s.
+    u32 Strips() const
+    {
+        if (m_lines == 0)
+        {
+            return hires::kAllStrips;
+        }
+        u32 strips = 0;
+        for (int s = 0; s <= m_lines; ++s)
+        {
+            const bool underTop  = (s == 0)       || ((m_below >> (s - 1)) & 1u) != 0;
+            const bool overFloor = (s == m_lines) || ((m_above >> s) & 1u) != 0;
+            strips |= (underTop && overFloor) ? (1u << s) : 0u;
+        }
+        return (strips != 0) ? strips : hires::kAllStrips;
+    }
+
+private:
+    static constexpr float kMarginRows = 2.0f;
+
+    float m_rowY[4] = {};
+    float m_rowW[4] = {};
+    float m_kAbove[hires::kMaxPasses - 1] = {};
+    float m_kBelow[hires::kMaxPasses - 1] = {};
+    int   m_lines = 0;
+    u32   m_above = 0;
+    u32   m_below = 0;
+};
 
 // ------------------------------------------------------------------------------------------------
 // Debug draw stats trackers
@@ -338,6 +436,9 @@ constexpr int kParticleChunkQwords  = 22;
 // does not protect, and the previous draw's last chunk is routinely still running.
 constexpr int kDrawSetupQwords = 1 + (8 + 2) + (12 + 2);
 
+// Strip mode's skip tag, ahead of a draw that reaches only some strips (hires::AddSkipRegion).
+constexpr int kStripSkipQwords = 1;
+
 constexpr int ChunkCount(const int items, const int perChunk)
 {
     return (items + perChunk - 1) / perChunk;
@@ -351,19 +452,19 @@ constexpr int ChunkCount(const int items, const int perChunk)
 // FLUSH + END at the cursor - it cannot reserve that itself without risking a rewind.
 constexpr int DrawTrianglesChainCost(const int vertCount)
 {
-    return cmdbuf::kTerminatorQwords + (2 * kDrawSetupQwords)
+    return cmdbuf::kTerminatorQwords + kStripSkipQwords + (2 * kDrawSetupQwords)
          + (ChunkCount(vertCount, vu1::kMaxVertsPerBatch) * kChunkChainQwords);
 }
 
 constexpr int DrawLerpedTrianglesChainCost(const int vertCount)
 {
-    return cmdbuf::kTerminatorQwords + (2 * kDrawSetupQwords)
+    return cmdbuf::kTerminatorQwords + kStripSkipQwords + (2 * kDrawSetupQwords)
          + (ChunkCount(vertCount, vu1::kMaxLerpVertsPerBatch) * kLerpChunkChainQwords);
 }
 
 constexpr int DrawParticlesChainCost(const int count)
 {
-    return cmdbuf::kTerminatorQwords + (2 * kDrawSetupQwords)
+    return cmdbuf::kTerminatorQwords + kStripSkipQwords + (2 * kDrawSetupQwords)
          + (ChunkCount(count, vu1::kMaxParticlesPerBatch) * kParticleChunkQwords);
 }
 
@@ -379,9 +480,12 @@ constexpr int DrawParticlesChainCost(const int count)
 // A triangle list under 'mvp', sampling 'texture' (made resident on demand). Any whole-triangle
 // count works: past vu1::kMaxVertsPerBatch it splits into chunks submitted back to back, which
 // overlaps each chunk's upload with the previous one's transform.
+//
+// 'strips' is strip mode's mask of the strips the draw can reach (StripClassifier): the passes of
+// the others skip it. hires::kAllStrips, and any mask outside strip mode, draws in every pass.
 void DrawTriangles(const math::Mat4 & mvp, const tex::Texture & texture,
                    const vu1::DrawVertex * verts, int vertCount,
-                   DrawFlags flags = DrawFlags::None);
+                   DrawFlags flags = DrawFlags::None, u32 strips = hires::kAllStrips);
 
 // 'vertCount' keyframe-lerped vertices: 'posChunks' is the gathered position stream, one
 // vu1::LerpPosChunk per VU run, and 'attribs' a contiguous run of vertCount per-vertex attributes
@@ -394,7 +498,8 @@ void DrawLerpedTriangles(const math::Mat4 & mvp, const tex::Texture & texture,
                          const math::Vec3 & frontv, const math::Vec3 & backv,
                          const math::Vec4 & shadeLight, const vu1::LerpPosChunk * posChunks,
                          const vu1::LerpDrawAttrib * attribs, int vertCount,
-                         FaceCull faceCull = FaceCull::None, DrawFlags flags = DrawFlags::None);
+                         FaceCull faceCull = FaceCull::None, DrawFlags flags = DrawFlags::None,
+                         u32 strips = hires::kAllStrips);
 
 // Camera-facing billboards as GS sprites, expanded entirely on VU1 - the caller transforms
 // nothing, and the billboard grows with distance the way ref_gl's particles do.
@@ -510,6 +615,16 @@ public:
         {
             Flush();
             m_drawFlags = flags;
+        }
+    }
+
+    // The strips what is gathered next can reach (StripClassifier); hires::kAllStrips until set.
+    Q_ALWAYS_INLINE void SetStrips(const u32 strips)
+    {
+        if (m_strips != strips)
+        {
+            Flush();
+            m_strips = strips;
         }
     }
 
@@ -657,7 +772,7 @@ private:
             stats.trisDrawn += m_vertCount / 3;
 #endif // PS2_QUAKE_PROFILE
 
-            DrawTriangles(*m_mvp, *m_texture, m_verts, m_vertCount, m_drawFlags);
+            DrawTriangles(*m_mvp, *m_texture, m_verts, m_vertCount, m_drawFlags, m_strips);
 
             m_vertCount = 0;
         }
@@ -701,6 +816,7 @@ private:
     const math::Mat4 *   m_mvp       = nullptr;
     const tex::Texture * m_texture   = nullptr;
     DrawFlags            m_drawFlags = DrawFlags::None;
+    u32                  m_strips    = hires::kAllStrips;
 
     const int m_maxVerts;
     const int m_claimQwords; // what one flush cycle reserves: the span plus the draw's tags
@@ -778,6 +894,16 @@ public:
         {
             Flush();
             m_faceCull = cull;
+        }
+    }
+
+    // As TriangleStream::SetStrips. A resubmit draws under the strips set when it is made.
+    Q_ALWAYS_INLINE void SetStrips(const u32 strips)
+    {
+        if (m_strips != strips)
+        {
+            Flush();
+            m_strips = strips;
         }
     }
 
@@ -887,7 +1013,7 @@ private:
             const math::Vec3 backv  = m_backv;
             const math::Vec4 shade  = m_shadeLight;
             DrawLerpedTriangles(*m_mvp, *m_texture, frontv, backv, shade,
-                                m_chunks, m_attribs, m_vertCount, m_faceCull, m_drawFlags);
+                                m_chunks, m_attribs, m_vertCount, m_faceCull, m_drawFlags, m_strips);
 
             // Past what this cycle submitted, so a multi-cycle model carries on where it left off.
             m_attribs  += m_vertCount;
@@ -924,7 +1050,7 @@ private:
             const math::Vec4 shade  = m_shadeLight;
             DrawLerpedTriangles(*m_mvp, *m_texture, frontv, backv, shade,
                                 m_lastFlushed, m_lastFlushedAttribs, m_lastFlushedCount,
-                                m_faceCull, m_drawFlags);
+                                m_faceCull, m_drawFlags, m_strips);
         }
     }
 
@@ -972,6 +1098,7 @@ private:
     const tex::Texture * m_texture    = nullptr;
     DrawFlags            m_drawFlags  = DrawFlags::None;
     FaceCull             m_faceCull   = FaceCull::None;
+    u32                  m_strips     = hires::kAllStrips;
     math::Vec3           m_frontv     = {};
     math::Vec3           m_backv      = {};
     math::Vec4           m_shadeLight = {};

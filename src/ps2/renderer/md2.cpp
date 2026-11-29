@@ -179,6 +179,37 @@ Q_ALWAYS_INLINE math::Mat4 MakeAliasMatrix(const entity_t & entity)
 // bounds of both keyframes, unioned, rotated to world and tested corner-wise.
 // MD2 frames carry no explicit bounds - a frame's box is its byte-decode
 // transform, translate + scale * [0, 255].
+// The strips (strip mode's per-strip culling, rs::StripClassifier) the model's box reaches, the
+// union of the two keyframes' boxes in model space under 'mvp' - the model-to-clip transform
+// before the lerp's move is folded into it. Every strip outside strip mode.
+u32 EntityStrips(const math::Mat4 & mvp, const daliasframe_t * frame, const daliasframe_t * oldFrame)
+{
+    rs::StripClassifier classifier;
+    classifier.Init(mvp);
+    if (!classifier.Enabled())
+    {
+        return hires::kAllStrips;
+    }
+
+    float mins[3], maxs[3];
+    for (int i = 0; i < 3; ++i)
+    {
+        const float minCur = frame->translate[i];
+        const float maxCur = minCur + (frame->scale[i] * 255.0f);
+        const float minOld = oldFrame->translate[i];
+        const float maxOld = minOld + (oldFrame->scale[i] * 255.0f);
+        mins[i] = (minCur < minOld) ? minCur : minOld;
+        maxs[i] = (maxCur > maxOld) ? maxCur : maxOld;
+    }
+
+    classifier.Begin();
+    for (int i = 0; i < 8; ++i)
+    {
+        classifier.Add((i & 1) ? mins[0] : maxs[0], (i & 2) ? mins[1] : maxs[1], (i & 4) ? mins[2] : maxs[2]);
+    }
+    return classifier.Strips();
+}
+
 bool ShouldCullEntity(const entity_t & entity, const daliasframe_t * frame, const daliasframe_t * oldFrame)
 {
     PS2_PROFILE_SCOPED_EVENT(prof_evt::EntCull);
@@ -824,6 +855,7 @@ void DrawAliasMD2Entity(const refdef_t & viewDef, const entity_t & entity, const
         return; // the skin is still loading in the background: the entity, its shadow and shell wait a few frames
     }
     math::Mat4 mvp = MakeAliasMatrix(entity) * viewProj;
+    const u32 strips = EntityStrips(mvp, frame, oldFrame);
 
     // The view weapon takes the VU path like every other model. It is the one
     // the camera sits inside - parts of it pass behind the eye, the chaingun's
@@ -909,6 +941,7 @@ void DrawAliasMD2Entity(const refdef_t & viewDef, const entity_t & entity, const
             lerpStream.SetFaceCull(faceCull);
             lerpStream.SetLerpParams(lc.frontv, lc.backv, vertexShadeLight);
             lerpStream.SetAttribSource(mesh.vertexes);
+            lerpStream.SetStrips(strips);
 
             const mod::AliasVertex * src = mesh.vertexes;
             const int numTris = mesh.numTris;
@@ -975,6 +1008,7 @@ void DrawAliasMD2Entity(const refdef_t & viewDef, const entity_t & entity, const
             trisStream.SetTransform(mvp);
             trisStream.SetTexture(skin);
             trisStream.SetDrawFlags(flags);
+            trisStream.SetStrips(strips);
 
             const math::Vec3 * const lerpedPositions =
                 LerpVertsEE(frame->verts, oldFrame->verts, mesh.numXyz, lc, powersuit);
@@ -1030,6 +1064,9 @@ void DrawAliasMD2Entity(const refdef_t & viewDef, const entity_t & entity, const
         !(entity.flags & (RF_TRANSLUCENT | RF_WEAPONMODEL | RF_FULLBRIGHT | kShellFlags)))
     {
         PS2_PROFILE_SCOPED_EVENT(prof_evt::EntShadow);
+
+        // The shadow lies on the floor under the model, outside its box: every strip.
+        lerpStream.SetStrips(hires::kAllStrips);
 
         // The shadow's vertices are the model's own, byte for byte - the squash
         // rides in the matrix, not the data. So if the whole model went out in a

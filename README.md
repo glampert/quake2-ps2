@@ -673,14 +673,20 @@ is its z-buffer, which its own pass clears before it is shown. An INTC_GS handle
 from each VSINT and wakes a priority-0 pass thread at each strip's line. Each pass sends a short
 prologue (FRAME, ZBUF, XYOFFSET and SCISSOR for both contexts, and the strip's clear), then the
 whole chain of the last finished frame, which is kept and replayed until the next one takes over
-at a field's first pass. So the frame's VU1 work runs once per strip per field. The chain's ZBUF
+at a field's first pass. Per-strip culling (`ps2_hires_cull`) keeps that from costing the frame's
+VU1 work once per strip: the world walk tags each opaque surface with the strips its polygon
+reaches (`rs::StripClassifier`, a sign test against each strip line's plane through the eye), each
+texture and lightmap atlas draws one batch per set of strips, and an alias model takes its frame
+box's strips. Such a batch starts with a DMA tag each pass rewrites, stepping onto the batch or
+past it, so a pass runs only the batches that reach its strip. The chain's ZBUF
 writes are patched per pass (`hires::AddZbufFixup`), nothing is kicked mid-frame, uploads run
 between passes under a lock, and the texture heap pins the replayed frame's textures as well as
 the frame being built's. The picture is centred on X = 2048 so the guard band fits the GS's 12.4
 window at 1920 wide. 1080i is interlaced FRAME mode: the 540-row buffer is drawn again each field
 half a row lower, which gives 1080 lines. `ps2_hud_scale` keeps the 2D at its usual size;
 `screenshot` draws and reads back one strip at a time. The frame log's `hr*` columns count the
-passes, the late ones (a strip that tore) and their GS time against the strip's budget. What it
+passes, the late ones (a strip that tore), their GS time against the strip's budget and the
+triangles culling kept out of them (`hrCulled`). What it
 costs is a console's question: PCSX2 charges VU1 and the GS nothing, and gives 720p NTSC's 525
 lines a frame.
 

@@ -181,6 +181,7 @@ struct FrameSample
     u32 hrFields, hrPasses, hrLate, hrSkipped, hrBusyCycles, hrWorstCycles, hrAdoptions;
     u32 hrVsyncs, hrLines; // VSINTs, and the HSINTs between the last two
     u32 hrRescues;         // GS events the timer took because their interrupt never came
+    u32 hrCulled;          // triangles the passes skipped (per-strip culling), over all passes
 
 #if PS2_QUAKE_GPU_SAMPLER
     // cmdbuf::TakeGpuStats: the frame's GsWait split by what held the chain up (cmd_buffer.h),
@@ -348,7 +349,7 @@ void WriteBatch()
                     "lmAtlases,lmStyle,lmDynamic,lmRestore,"
                     "vramUploads,vramOomSyncs,vramResident,"
                     "chainKB,chainKicks,chainDrains,sndFree,aioBytes,aioQ,sndQuery,sndPlay,"
-                    "hrFields,hrPasses,hrLate,hrSkipped,hrBusy,hrWorst,hrAdopt,hrVsyncs,hrLines,hrRescue"
+                    "hrFields,hrPasses,hrLate,hrSkipped,hrBusy,hrWorst,hrAdopt,hrVsyncs,hrLines,hrRescue,hrCulled"
 #if PS2_QUAKE_GPU_SAMPLER
                     ",gpuVu,gpuGs,gpuDirect,gpuVif,gpuTail,gpuWaits,vuSlow,vuEmpty,vuFanned,vuCulled"
 #endif // PS2_QUAKE_GPU_SAMPLER
@@ -360,10 +361,11 @@ void WriteBatch()
         Emit("FLOG#note,sndQuery and sndPlay are the slowest free-space and play RPCs of the sends finished since the last row, in microseconds\n");
         Emit("FLOG#note,hrFields..hrAdopt are strip mode's passes (hi_res.h); hrBusy and hrWorst in microseconds, against a strip budget of %u us\n",
              ps2::hires::Running() ? ToMicrosec(ps2::hires::StripBudgetCycles()) : 0u);
+        Emit("FLOG#note,hrCulled is the triangles per-strip culling kept out of the passes since the last row (ps2_hires_cull), against tris times the passes a frame\n");
 #if PS2_QUAKE_GPU_SAMPLER
         Emit("FLOG#note,gpuVu..gpuTail split GsWait by what held the chain up (cmd_buffer.h); on a console only, PCSX2 charges nearly all of it to gpuVif\n");
         Emit("FLOG#note,vuSlow vuEmpty vuFanned vuCulled are the triangle program's counts: slow-path triangles, those clipped to nothing, fan triangles sent, back faces culled\n");
-        Emit("FLOG#note,FLOG#seg rows name the GPU measuring mode from that frame on (ps2_gs_serial, ps2_gs_nofill)\n");
+        Emit("FLOG#note,FLOG#seg rows name the GPU measuring mode from that frame on (ps2_gs_serial, ps2_gs_nofill; in strip mode ps2_hires_cull for the second)\n");
 #endif // PS2_QUAKE_GPU_SAMPLER
     }
 
@@ -402,10 +404,10 @@ void WriteBatch()
 
         if (at > 0 && at < static_cast<int>(sizeof(line)))
         {
-            at += std::snprintf(line + at, sizeof(line) - static_cast<size_t>(at), ",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
+            at += std::snprintf(line + at, sizeof(line) - static_cast<size_t>(at), ",%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u",
                                 s.hrFields, s.hrPasses, s.hrLate, s.hrSkipped,
                                 ToMicrosec(s.hrBusyCycles), ToMicrosec(s.hrWorstCycles), s.hrAdoptions,
-                                s.hrVsyncs, s.hrLines, s.hrRescues);
+                                s.hrVsyncs, s.hrLines, s.hrRescues, s.hrCulled);
         }
 
 #if PS2_QUAKE_GPU_SAMPLER
@@ -549,6 +551,7 @@ void FrameLogCapture()
     s.hrVsyncs      = strips.vsyncs;
     s.hrLines       = strips.fieldLines;
     s.hrRescues     = strips.rescues;
+    s.hrCulled      = strips.culledTris;
 
 #if PS2_QUAKE_GPU_SAMPLER
     // Every wait since the last row: the frame's own (a texture fence, an overflow, the world's

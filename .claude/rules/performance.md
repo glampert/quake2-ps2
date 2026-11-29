@@ -671,7 +671,10 @@ gets the ten columns at the end of a row, after `sndPlay`.
   the healthy reading, and every console run of c07c761 read 0), `hrCulled` (triangles per-strip
   culling kept out of the passes since the last row; the triangles a pass replays are
   `tris - hrCulled / hrPasses`, gs-renderer.md). The pacing wait (`hires::WaitForHalf`) is
-  charged to `VSync`. `hrWorst` against the budget is the number the experiment is about, and only
+  charged to `VSync`. **The GPU sampler's columns and the VU counts read 0 in strip mode**: both
+  are taken inside `cmdbuf::WaitIdle`, and no wait there ever covers a replayed chain (the counts
+  just accumulate in VU memory, unread). So VU1 changes show in strip mode only through `hrBusy`
+  and `hrWorst` on a console; their counts come from an NTSC run of the same ELF. `hrWorst` against the budget is the number the experiment is about, and only
   a console has it: PCSX2's passes are ~260-400 µs of DMA whatever they draw. The EE's own cost
   of strip mode, in PCSX2's 720p demos against NTSC per item: +24-27% with gsKit's HSINT line
   counter, +1.6-3.4% with T1 (gs-renderer.md).

@@ -106,7 +106,15 @@ What moved the triangle program, each from its own A/B:
   names the count `vuEmpty`): 241 triangles a 3D frame take the slow path, 138 of which the
   clipper left nothing of, and the reject drops 130 of those (94%). Over the 20,448 frames whose
   scene matched in both runs, the slow-path and fan counts were the same but on 4 frames, by ±2
-  triangles, within the demos' timing jitter (one went up, which a reject can't do).
+  triangles, within the demos' timing jitter (one went up, which a reject can't do). **On the
+  console** (2026-11-29, profiling release, NTSC `ps2_perftest 2`,
+  `build/console-hires-2026-11-29/frame_log1.txt` against `console-hires-2026-11-28/`'s, the
+  same 4227 triangles a frame): it drops 135 a frame of the 143 the clipper left nothing of, and
+  the serial segment's `gpuVu` falls 2594 → 2479 µs (−4.4%), about 250 VU1 cycles a rejected
+  triangle, as the model's 270 said. Serial GsWait only falls 65 µs, as `gpuGs` rises 46 (the
+  GS is the hold-up more often); pipelined GsWait 1438 → 1396. In 720p/1080i, where the VU
+  counts read 0, the unculled segment against the c07c761 run's first gives the pass mean
+  4177 → 4074 µs (1080i 4374 → 4243) and late passes 25.6% → 22.4% (34.7% → 28.6%).
 - **The branchless clipper doom3-bfg-ps2 moved to (67bed59) is slower here**: 1599
   instructions, and more cycles on the clipped floor. Its passes sit inside the loop oxide-vcl
   copies per mode, which the branchless form stops, and only ~6% of triangles reach them.

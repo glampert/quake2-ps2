@@ -270,6 +270,17 @@ The README's "Rendering" section is the architecture overview. The renderer file
     base2's ~4K-triangle mean, 3 passes repeat ~2.6 ms of VU1 each against a 4.6 ms strip, which
     is what per-strip culling would take back: about 2.5-3 ms a pass if a batch drew in 1.3 of
     the strips on average.
+  - **Per-strip culling on the console** (2026-11-29, ab8d3da with the clipper reject,
+    `build/console-hires-2026-11-29/frame_log{1,3,5}.txt`; segments culled, unculled, culled
+    no-fill). 720p 3-pass, unculled → culled: pass mean 4074 → 3183 µs, the fit 1.47 ms + 0.656
+    µs a triangle → 1.46 ms + 0.419, late passes 22.4% → 3.6%, frames over 17.5 ms 15.0% → 3.6%,
+    worst pass 8358 → 6532 µs against the 4626 budget. 1080i: 4243 → 3363 µs, late 28.6% → 5.1%,
+    over 17.5 ms 18.6% → 4.1%, worst 8717 → 6877. Culling keeps ~8.2K triangle-passes a frame
+    out of ~20K. Its EE cost in a release: 7343 → 7551 µs of EE work (+0.2 ms; PCSX2's debug
+    figure above is 0.78). What is left late is heavy views: at 720p frames of 6K+ triangles
+    (14% of the frames) hold 79% of the late passes, and under 5K triangles 0.6% or fewer of
+    passes are late. Culled no-fill is 2037 µs a pass (1080i 2083), none late, so the fill
+    (~1.15 ms) is what tips those views over. `hrRescue` 0 in every segment of both runs.
   - Checked in PCSX2: scripted shots of the attract demo at 720p (3 strips) and 1080i match the
     480i scene at the wider 16:9 view, the HUD at 2x. The 720p perf demos: 3 passes and one
     adoption a frame, none late, no frame over a field, chains up to 649 KB of the 768, the world

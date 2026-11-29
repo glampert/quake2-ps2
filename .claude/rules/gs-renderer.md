@@ -276,11 +276,24 @@ The README's "Rendering" section is the architecture overview. The renderer file
     µs a triangle → 1.46 ms + 0.419, late passes 22.4% → 3.6%, frames over 17.5 ms 15.0% → 3.6%,
     worst pass 8358 → 6532 µs against the 4626 budget. 1080i: 4243 → 3363 µs, late 28.6% → 5.1%,
     over 17.5 ms 18.6% → 4.1%, worst 8717 → 6877. Culling keeps ~8.2K triangle-passes a frame
-    out of ~20K. Its EE cost in a release: 7343 → 7551 µs of EE work (+0.2 ms; PCSX2's debug
-    figure above is 0.78). What is left late is heavy views: at 720p frames of 6K+ triangles
-    (14% of the frames) hold 79% of the late passes, and under 5K triangles 0.6% or fewer of
-    passes are late. Culled no-fill is 2037 µs a pass (1080i 2083), none late, so the fill
-    (~1.15 ms) is what tips those views over. `hrRescue` 0 in every segment of both runs.
+    out of ~20K. **Its EE cost on the console is larger than PCSX2's**: View +1249 µs a frame at
+    3 strips (BspWalk +488, TexChains +380, LmChains +302) and +760 at 2, against PCSX2 debug's
+    +778. At 3 strips EE work (Frame - VSync - GsWait) still only rose 7343 → 7551 µs, because
+    the time outside View fell 2592 → 1551; at 2 strips, where unculled passes were barely late,
+    it didn't move (1536 → 1490) and EE work rose by the View cost, 6311 → 7026. So late passes
+    cost the main thread ~1 ms a frame outside View, uncounted by VSync (likely the wait for its
+    half to be adopted; not traced). What is left late is heavy views: at 720p frames of 6K+
+    triangles (14% of the frames) hold 79% of the late passes, and under 5K triangles 0.6% or
+    fewer of passes are late. Culled no-fill is 2037 µs a pass (1080i 2083), none late, so the
+    fill (~1.15 ms) is what tips those views over. `hrRescue` 0 in every segment of both runs.
+  - **720p at 2 strips, culled** (same build, `frame_log4.txt`): 9 late passes of 18,815
+    (0.05%; unculled 48, 0.3%), all in views of 7K+ triangles, 7 of them in the 14 frames of 8K+.
+    Pass mean 4890 → 4240 µs against the 7474 budget, worst 9413 → 8803, the fit 1.93 ms + 0.727
+    µs a triangle → 1.93 + 0.568 (a triangle reaches more of a taller strip: ~3.5K of ~12K
+    triangle-passes culled). But 5.5% of frames run over 17.5 ms, against 3.6% at 3 strips: 273
+    of those 375 frames uploaded or repacked textures, one had a late pass. The 2-strip layout's
+    texture heap is ~1.1 MB against ~2.0 MB: ~180 heap-full syncs a segment against none, 5231
+    uploads against 1554. So 2 strips trade the tearing for texture-heap stalls.
   - Checked in PCSX2: scripted shots of the attract demo at 720p (3 strips) and 1080i match the
     480i scene at the wider 16:9 view, the HUD at 2x. The 720p perf demos: 3 passes and one
     adoption a frame, none late, no frame over a field, chains up to 649 KB of the 768, the world

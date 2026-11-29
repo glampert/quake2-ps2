@@ -101,8 +101,12 @@ What moved the triangle program, each from its own A/B:
   (about 270 saved each); a wall from 74° off 6013 → 3746; a floor two thirds behind the eye
   13800 → 11090; the wall ahead and the model unchanged (the fast path); the floor cut by the
   near plane, which has nothing to reject, 12586 → 12871 (the re-judge, about 14 cycles a
-  slow-path triangle). The demos send 255 triangles a 3D frame down the slow path, 142 of which
-  the clipper left nothing of before the reject.
+  slow-path triangle). **In the demos** (PCSX2 `ps2_perftest 1`, debug, NTSC, against the
+  capture before it; `build/baselines/hires-reject-ntsc-perf1.emulog.txt`, whose header still
+  names the count `vuEmpty`): 241 triangles a 3D frame take the slow path, 138 of which the
+  clipper left nothing of, and the reject drops 130 of those (94%). Over the 20,448 frames whose
+  scene matched in both runs, the slow-path and fan counts were the same but on 4 frames, by ±2
+  triangles, within the demos' timing jitter (one went up, which a reject can't do).
 - **The branchless clipper doom3-bfg-ps2 moved to (67bed59) is slower here**: 1599
   instructions, and more cycles on the clipped floor. Its passes sit inside the loop oxide-vcl
   copies per mode, which the branchless form stops, and only ~6% of triangles reach them.

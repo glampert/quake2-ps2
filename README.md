@@ -611,9 +611,8 @@ src/
     host/                         host-side C++ command line tools (imgdump, unpak, bspinfo, musenc, pakzip)
     scripts/                      Python helpers (symbolize, compile_commands.json generator, gen_save_tables - the save games' function/animation name tables, make_usb_image and make_iso - test and disc images), make_github_release.sh and format_usb_drive.sh
       frame_log/                  frame-log capture analysis (summarize, compare, frame budget)
-    oxide-vcl/                    VUSL and VCL compilers, for the VU microprograms (git submodule)
+    oxide-vcl/                    VUSL and VCL compilers, for the VU microprograms, and their VSCode extension in editors/vscode (git submodule)
     miniz/                        deflate codec for the save games and the compressed packs (git submodule)
-    vscode_extensions/            VUSL, VCL and VU assembly syntax highlighting for VSCode
   ps2/                            the PS2 backend - all new C++ code
     system/                       main() entry point, Sys_* seam, IOP boot, dlmalloc heap
     renderer/                     GS front-end, VRAM heap, textures, models, VU1 path

@@ -89,6 +89,10 @@ paths:
   16 → 64 KB on every level (two 32 KB ADPCM buffers while a track plays), so live totals
   +0.03-0.05 MB; load peaks -0.01 to +0.04 MB (the music opens while the plaque is still up, so a
   peak late in a load can include it); worst moment 30.41 → 30.40 MB, lowest free 1.20 → 1.19 MB.
+- **The `Debug` tag** (2026-12-13): the frame log's two 64 KB buffer halves and the background
+  writer's 16 KB stack (system/appender.h), allocated when `ps2_frame_log` goes on and freed when
+  it goes off, so 144 KB in a perf capture and nothing otherwise; a MapCycle doesn't turn the log
+  on. Release builds without the profiler have none of it.
 - `pics/*` are never freed. A stray key press that opens a menu shows up as extra Tex in a
   cycle (e.g. `pics/inventory.pcx`, 48 KB).
 - Load-time and debug-only sources build `-Os` (`SIZE_OPT_CXX_SRC`), which saves ~9 KB of

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Compare two frame-log captures column by column.
 
-Takes either a raw PCSX2 emulog or a .flog written by summarize_flog.py --rows,
-for each side. Prints mean and p95 for every column with the percentage change,
+Takes a frame_log.qflg, a .flog (decode_qflg.py -o or summarize_flog.py --rows)
+or an emulog from before the binary log, for each side. Prints mean and p95 for every column with the percentage change,
 and exits non-zero if any column's mean moved past the threshold, so it can gate
 a refactor. Columns are matched by name from each file's FLOG#hdr, so captures
 from builds that log different columns still compare on the ones they share.

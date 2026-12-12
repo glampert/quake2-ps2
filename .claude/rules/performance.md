@@ -571,11 +571,11 @@ the guard band to 0.25 through a test cvar (since removed), so the PCSX2 compari
 - **The guard band's width costs the GS nothing measurable:** GsWait was 5.39 ms at 0.25 and
   5.42 ms at 0.8 on the console, with EE work about the same. So narrowing it buys no speed, and
   the test cvar was dropped.
-- **Capturing on a console:** the frame log goes to stdout, which a console has nobody reading.
-  Build with `PS2_QUAKE_FRAME_LOG_FILE=1` (profile.h, shipped as 0) and each 64-frame dump is
-  also appended to `baseq2/frame_log.txt` with one open/write/close. A profiling release for a
-  console capture:
-  `rm -rf build/release/src && make release CONFIG_DEFS='-DPS2_QUAKE_DEBUG=0 -DPS2_QUAKE_ASSERTS=0 -DPS2_QUAKE_PROFILE=1 -DPS2_QUAKE_FRAME_LOG_FILE=1 -DNDEBUG'`,
+- **Capturing on a console:** since 2026-12-13 every profiling build writes the frame log to
+  `baseq2/frame_log.qflg` on the drive it runs from (before, it went to stdout and only a
+  `PS2_QUAKE_FRAME_LOG_FILE=1` build appended 64-frame dumps to `frame_log.txt`, on the main
+  thread). A profiling release for a console capture:
+  `rm -rf build/release/src && make release CONFIG_DEFS='-DPS2_QUAKE_DEBUG=0 -DPS2_QUAKE_ASSERTS=0 -DPS2_QUAKE_PROFILE=1 -DNDEBUG'`,
   then the same `rm -rf` and a plain `make release` afterwards. Adding `-DPS2_QUAKE_IO_LOG=1`
   gives the same run an `io_log.txt` of every plaque-covered load (per-file read speeds, which
   calibrate the USB command-cost model above); its one write per load lands in the first frame
@@ -600,15 +600,37 @@ gap (gs.h `PresentClock::worstWriteTicks`); it has to stay well inside the ~1500
 interval, and read 1 µs in PCSX2.
 
 1. Back up `baseq2/config.cfg` and set `ps2_perftest "1"` in it. `make run`.
-2. Wait for `PerfRun: complete` / `FLOG#end` in emulog, then copy `emulog.txt` into
-   `build/baselines/<tag>.emulog.txt` before the next launch overwrites it.
+2. Wait for `PerfRun: complete` in emulog (the quit follows), then move
+   `baseq2/frame_log.qflg` to `build/baselines/<tag>.qflg`: the next capture truncates it. Keep
+   `emulog.txt` beside it as `<tag>.emulog.txt` if the run's console lines matter.
 3. Restore the config: the quit rewrites it. Since 2026-10-12 the run puts back the panel cvars
    and `developer` it changed before quitting (verified: the written config kept all five
    `ps2_show_*` at 1), so only `ps2_perftest` differs, set back to 0.
-4. `src/tools/scripts/frame_log/summarize_flog.py <emulog> --rows build/baselines/<tag>.flog`,
-   then `compare_flog.py <before> <after>`. `frame_budget.py` realigns Server/ClParse (they
-   land one row early) and lists each `FLOG#open` load with its cost.
+4. `src/tools/scripts/frame_log/decode_qflg.py build/baselines/<tag>.qflg -o build/baselines/<tag>.flog`
+   (it says on stderr if rows were dropped, the tail is truncated or the End record is missing),
+   then `summarize_flog.py` and `compare_flog.py <before> <after>`. Every script takes a `.qflg`,
+   a `.flog` or an old emulog, so captures from before the binary log still compare.
+   `frame_budget.py` realigns Server/ClParse (they land one row early) and lists each
+   `FLOG#open` load with its cost.
 
+- **The binary frame log (2026-12-13)**: rows go to `frame_log.qflg` as copies of the frame's
+  values, written by a background thread (system/appender.h); before, 64-row batches were
+  printed as text from the main loop and the frame each dump stretched was left out of the log.
+  The A/B in PCSX2 (debug, same commit otherwise; `build/baselines/framelog-text-2026-12-13.flog`
+  against `framelog-binary-2026-12-13.qflg`): steady demo frames matched (EE work mean 4419 →
+  4414 µs, p99 7366 → 7342, 0 drops either way), every rendering column -0.6% (the rate effect
+  below), and the capture held **233 more steady frames** in the same two demos: each of the
+  ~120 dumps had cost the main thread ~32 ms, two extra fields, in PCSX2. 194 flushes, none
+  forced, 0 bytes dropped, the slowest 12 ms on the writer; rows a flush overlapped
+  (`logBusy`/`logFlush`) cost what the others did. **Demo boundaries moved with it**
+  (`FLOG#map,4183`, `7913` → `4244`, `8029`), so they only repeat between captures of the same
+  log. **The text log lost every load:** loading frames are drawn from inside the load, where
+  the main-loop dump never runs, so its batch filled and rows were dropped: frames 65-117 (base2's
+  5.6 s load) and 4212-4273 (waste2's 3.7 s) were missing from every text capture, and so were
+  any 64-plus-frame stretch away from the main loop. Hence Frame's mean +3.0% and FsIo's +7.6%
+  over all rows. Opens are named up to 16 a row now (16 a dump before): 239 notes against 43.
+  The cinematics' `vramResident` read 82 against 60 (the old run evicted 21 textures at eou1_'s
+  start, the new one none): the timing shift reordering the texture heap, not traced further.
 - If the notes show `pics/m_main_*.pcx` or `pause.pcx` mid-demo, a stray host key reached
   PCSX2's USB keyboard and opened the menu. Re-run with focus away from PCSX2.
 - **Profiling a release build:** set `-DPS2_QUAKE_PROFILE=1` in the release `CONFIG_DEFS`,

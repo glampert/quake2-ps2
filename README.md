@@ -610,11 +610,11 @@ src/
   tools/
     host/                         host-side C++ command line tools (imgdump, unpak, bspinfo, musenc, pakzip)
     scripts/                      Python helpers (symbolize, compile_commands.json generator, gen_save_tables - the save games' function/animation name tables, make_usb_image and make_iso - test and disc images), make_github_release.sh and format_usb_drive.sh
-      frame_log/                  frame-log capture analysis (summarize, compare, frame budget)
+      frame_log/                  frame-log capture analysis (decode, summarize, compare, frame budget)
     oxide-vcl/                    VUSL and VCL compilers, for the VU microprograms, and their VSCode extension in editors/vscode (git submodule)
     miniz/                        deflate codec for the save games and the compressed packs (git submodule)
   ps2/                            the PS2 backend - all new C++ code
-    system/                       main() entry point, Sys_* seam, IOP boot, dlmalloc heap
+    system/                       main() entry point, Sys_* seam, IOP boot, dlmalloc heap, background file writer
     renderer/                     GS front-end, VRAM heap, textures, models, VU1 path
       vu1progs/                   VU1 microprograms (.vusl) and their shared frame.vush
     audio/                        SNDDMA_* seam, audsrv device, mix ring, CD music streaming
@@ -1168,6 +1168,24 @@ loading plaque, and only loads under the plaque are logged. The in-game console 
 `I/O log: recording load N` as a load starts and `I/O log: load N (maps/...) written to <path>`
 as it ends, or a warning naming what failed.
 
+**Frame log:** in a profiling build (debug, or a release with `PS2_QUAKE_PROFILE=1`),
+`ps2_frame_log 1` (the perf test sets it) writes one row per frame to `baseq2/frame_log.qflg`
+on the drive the game runs from: every profile event's time and the draw, VRAM, chain, sound
+and loader counters ([profile.cpp](src/ps2/renderer/profile.cpp)). A row is binary, a copy of
+the frame's 32-bit values with timings as raw cycles, so the main thread formats no text
+([frame_log.h](src/ps2/debug/frame_log.h) has the format). It goes into one half of a 64 KB
+double buffer, and a background thread two priorities below the main one writes the other half
+to the drive, one open/append/close per flush, while the main thread and the loader sleep
+([appender.h](src/ps2/system/appender.h), [background_writer.h](src/ps2/system/background_writer.h)).
+So no frame waits for the drive, and no row is left out for the log's sake; the `logBusy` and
+`logFlush` columns say which rows a flush overlapped. A flush starts at half full (about 2 s of
+rows at 60 fps) or after 2 s, never while the background loader has a request queued unless
+the buffer is 7/8 full; with both halves taken rows are dropped, counted, and reported by the
+decoder. The buffers (128 KB) and the thread's stack (16 KB) exist only while the log runs,
+under the `Debug` heap tag. `src/tools/scripts/frame_log/decode_qflg.py` turns the file into
+the `FLOG` text rows the summarize, compare and frame budget scripts read (they take the
+`.qflg` directly too).
+
 **Loading screen:** while the loading plaque is up, the screen shows the plaque with a status
 bar naming the file being read, and the files, megabytes and seconds so far. It's redrawn at
 most every 200 ms, and as soon as a file of 256 KB or more starts. While a `.bsp` is parsed it
@@ -1289,8 +1307,8 @@ builds). The two cheat rows need a game in progress (not the attract demos) and,
 commands do, `cheats 1` in deathmatch; otherwise they say why under the menu. The two report rows
 open the console on what they printed, stopping the attract loop
 first as "open console" does; L2/R2 scroll it, and Select goes back to the demos. Every level
-the tests load autosaves slot 0 to the save device, the memory card by default. A console's
-perf capture reaches a file only in a `PS2_QUAKE_FRAME_LOG_FILE=1` build (see
+the tests load autosaves slot 0 to the save device, the memory card by default. The perf
+capture lands in `baseq2/frame_log.qflg` on the drive the game runs from (see
 [performance.md](.claude/rules/performance.md)).
 
 **Ending a test:** the perf test, the map cycle and the save test quit the game when they finish

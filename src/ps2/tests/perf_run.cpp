@@ -171,9 +171,9 @@ void NextDemoOrFinish()
     Com_Printf("PerfRun: complete - %d of %d played, %d timed out.\n",
                ArrayLength(kSequence) - s_failed, ArrayLength(kSequence), s_failed);
 
-    // The frame log writes in batches, so the tail of the run is still buffered.
-    // This also marks the end, which is what tells a completed capture apart from
-    // one the emulator cut short.
+    // The frame log writes in the background, so the tail of the run is still
+    // buffered: this waits until it is on the drive. It also marks the end, which
+    // is what tells a completed capture apart from one the emulator cut short.
     ps2::debug::FrameLogFinish();
     Cvar_Set("ps2_frame_log", "0");
     RestoreRunCvars();

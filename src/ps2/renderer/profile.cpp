@@ -1,6 +1,8 @@
 /* ================================================================================================
  * File: profile.cpp
- * Brief: Profile events shared by more than one renderer source file.
+ * Brief: Profile events shared by more than one renderer source file, and the frame log's rows:
+ *        which columns a row has and where each value comes from (the file itself is
+ *        debug/frame_log.cpp's).
  *
  * This source code is released under the GNU GPL v2 license.
  * ================================================================================================ */
@@ -17,16 +19,9 @@
 #include "ps2/renderer/view.h"
 #include "ps2/audio/sound_hold.h" // SubmitFreeBytes, DeviceRingBytes
 #include "ps2/fs/async_io.h"       // TakeFrameStats
+#include "ps2/debug/frame_log.h"
 
 #include <cstdio>
-
-#include <cstdarg>
-
-#if PS2_QUAKE_FRAME_LOG_FILE
-#include "ps2/system/iop_boot.h" // SyncGameDataDevice, DebugOutputGamedir
-#include <fcntl.h>
-#include <unistd.h>
-#endif // PS2_QUAKE_FRAME_LOG_FILE
 
 namespace ps2::prof_evt {
 
@@ -113,450 +108,314 @@ extern "C" void PS2_FrameLogNoteOpen(const char * fileName)
 namespace ps2::debug {
 namespace {
 
-// Frames per dump. At 30-60fps this is a batch every one to two seconds, which
-// keeps the hitch the dump causes rare while still bounding the buffer. Sized
-// against the cost of the dump itself: one printf per row, each a round trip to
-// the IOP, so a batch is tens of milliseconds no matter how it is arranged.
-constexpr int kBatchFrames = 64;
+using flog::ColumnKind;
 
-// Columns taken from the profile registry, in header order.
-constexpr int kNumEvents = 35;
+// The row, in order: the profile events as raw cycles, then the draw and system counters. The
+// names are the columns the frame_log scripts read; FrameLogCapture fills them in this order.
+constexpr flog::Column kColumns[] = {
+    { "Frame",        ColumnKind::Cycles }, { "VSync",        ColumnKind::Cycles },
+    { "GsWait",       ColumnKind::Cycles }, { "DmaSend",      ColumnKind::Cycles },
+    { "DmaFlush",     ColumnKind::Cycles }, { "View",         ColumnKind::Cycles },
+    { "World",        ColumnKind::Cycles }, { "Vis",          ColumnKind::Cycles },
+    { "MarkLeaves",   ColumnKind::Cycles }, { "BspWalk",      ColumnKind::Cycles },
+    { "LmChain",      ColumnKind::Cycles }, { "TexChains",    ColumnKind::Cycles },
+    { "LmChains",     ColumnKind::Cycles }, { "Entities",     ColumnKind::Cycles },
+    { "EntCull",      ColumnKind::Cycles }, { "EntShade",     ColumnKind::Cycles },
+    { "EntColorLUT",  ColumnKind::Cycles }, { "EntGeom",      ColumnKind::Cycles },
+    { "EntShadow",    ColumnKind::Cycles }, { "EntBrush",     ColumnKind::Cycles },
+    { "Particles",    ColumnKind::Cycles }, { "AlphaSurfs",   ColumnKind::Cycles },
+    { "TurbSurfs",    ColumnKind::Cycles }, { "Sky",          ColumnKind::Cycles },
+    { "Ui",           ColumnKind::Cycles }, { "Overlay",      ColumnKind::Cycles },
+    { "Sound",        ColumnKind::Cycles }, { "Server",       ColumnKind::Cycles },
+    { "ClParse",      ColumnKind::Cycles }, { "ClScene",      ColumnKind::Cycles },
+    { "SndMix",       ColumnKind::Cycles }, { "FsIo",         ColumnKind::Cycles },
+    { "Music",        ColumnKind::Cycles }, { "Input",        ColumnKind::Cycles },
+    { "Cinematic",    ColumnKind::Cycles },
 
-// One frame's sample. Timings are held as raw cycles and converted at dump time,
-// so capture stays a load and a store per field.
-struct FrameSample
-{
-    u32 frameIndex;
-    u32 cycles[kNumEvents];
-
-    // view::DrawStats/rs::DrawStats
-    int nodes, surfs, surfsAlpha, surfsTurb, skyFaces;
-    int tris, trisClipped, trisCulled, boxesCulled;
-    int trisClipNearOnly, trisClipNoNear, trisClipMixed, trisClipFar, clipMaxVerts;
-    int batches, entities, particles, dlights;
+    // view::DrawStats / rs::DrawStats
+    { "nodes",        ColumnKind::Count  }, { "surfs",        ColumnKind::Count  },
+    { "surfsAlpha",   ColumnKind::Count  }, { "surfsTurb",    ColumnKind::Count  },
+    { "skyFaces",     ColumnKind::Count  }, { "tris",         ColumnKind::Count  },
+    { "trisClipped",  ColumnKind::Count  }, { "trisCulled",   ColumnKind::Count  },
+    { "clipNear",     ColumnKind::Count  }, { "clipNoNear",   ColumnKind::Count  },
+    { "clipMixed",    ColumnKind::Count  }, { "clipFar",      ColumnKind::Count  },
+    { "clipMaxV",     ColumnKind::Count  }, { "boxesCulled",  ColumnKind::Count  },
+    { "batches",      ColumnKind::Count  }, { "entities",     ColumnKind::Count  },
+    { "particles",    ColumnKind::Count  }, { "dlights",      ColumnKind::Count  },
 
     // lm::Stats
-    int lmAtlases, lmStyle, lmDynamic, lmRestore;
+    { "lmAtlases",    ColumnKind::Count  }, { "lmStyle",      ColumnKind::Count  },
+    { "lmDynamic",    ColumnKind::Count  }, { "lmRestore",    ColumnKind::Count  },
 
-    // vram::Stats. Uploads are bursty around map transitions and each one that
-    // followed an eviction also forced a GS drain, so these are the first thing
-    // to check against a frame-time spike.
-    int vramUploads, vramOomSyncs, vramResident;
+    // vram::Stats. Uploads are bursty around map transitions and each one that followed an
+    // eviction also forced a GS drain, so these are the first thing to check against a
+    // frame-time spike.
+    { "vramUploads",  ColumnKind::Count  }, { "vramOomSyncs", ColumnKind::Count  },
+    { "vramResident", ColumnKind::Count  },
 
-    // chain counters. The chain is built front to back across a whole frame and
-    // only moves to the other half when it runs out, so chainKB against
-    // cmdbuf::kHalfBytes is what says whether the capacity is right - and
-    // chainDrains is what says it was not: every one of those is a mid-frame kick
-    // the frame did not ask for (it was a full pipeline stall until the overflow
-    // stopped waiting for the GS). chainKicks is the number this refactor exists
-    // to bring down.
-    int chainKB, chainKicks, chainDrains;
+    // The chain. It is built front to back across a whole frame and only moves to the other half
+    // when it runs out, so chainKB against cmdbuf::kHalfBytes says whether the capacity is right,
+    // and chainDrains says it was not: each is a mid-frame kick the frame didn't ask for.
+    { "chainKB",      ColumnKind::Count  }, { "chainKicks",   ColumnKind::Count  },
+    { "chainDrains",  ColumnKind::Count  },
 
-    // Free bytes in audsrv's IOP ring (~106 ms, DeviceRingBytes) as the frame's SNDDMA_Submit found
-    // it, before it topped the ring up; -1 while the output is held, -2 when the frame sent nothing:
-    // the send before still out on the IOP (snd.cpp's submit thread), or, with ps2_sound_async 0,
-    // held back behind a background read (DeferSubmit). On the submit thread the reading is the
-    // last finished send's, one frame behind. In steady state it is what the
-    // IOP played since the previous submit, so a frame that blocked shows how close the ring came to
-    // running dry, which is when audsrv starts replaying its last tenth of a second (sound_hold.h).
-    // Once it has run dry the reading is no longer monotonic (the read cursor laps the write cursor),
-    // so a Frame longer than the ring is the certain sign; this column shows the near misses.
-    int sndFree;
+    // Free bytes in audsrv's IOP ring (~106 ms, DeviceRingBytes) as the frame's SNDDMA_Submit
+    // found it, before it topped the ring up; -1 while the output is held, -2 when the frame sent
+    // nothing: the send before still out on the IOP (snd.cpp's submit thread), or, with
+    // ps2_sound_async 0, held back behind a background read (DeferSubmit). On the submit thread
+    // the reading is the last finished send's, one frame behind. In steady state it is what the
+    // IOP played since the previous submit, so a frame that blocked shows how close the ring came
+    // to running dry, which is when audsrv starts replaying its last tenth of a second
+    // (sound_hold.h). Once it has run dry the reading is no longer monotonic (the read cursor
+    // laps the write cursor), so a Frame longer than the ring is the certain sign; this column
+    // shows the near misses.
+    { "sndFree",      ColumnKind::Count  },
 
     // The background loader (fs/async_io.h): bytes it landed during the frame, and how many
     // requests were queued or running at the capture.
-    int aioBytes, aioQ;
+    { "aioBytes",     ColumnKind::Count  }, { "aioQ",         ColumnKind::Count  },
 
     // How long the sends committed since the last row waited in each of their two audsrv RPCs
     // (the slowest of each): the free-space query, whose reply sndFree is, and the play that
     // follows it. Either waits on the IOP while a file read is out there; the ring can run lower
     // than sndFree shows by as long as the play waits.
-    u32 sndQueryCycles, sndPlayCycles;
+    { "sndQuery",     ColumnKind::Cycles }, { "sndPlay",      ColumnKind::Cycles },
 };
 
-static FrameSample s_samples[kBatchFrames];
-static int  s_count      = 0;
-static u32  s_frameIndex = 0;
-static bool s_skipNext   = false; // the frame a dump landed in is not representative
-static bool s_headerDone = false;
+constexpr u32 kNumColumns = static_cast<u32>(ArrayLength(kColumns));
+
+// The Cycles columns at the head of the row, in kColumns' order.
+static const ProfileEvent * const s_events[] = {
+    &prof_evt::Frame,       &prof_evt::VSync,      &prof_evt::GsWait,    &prof_evt::DmaSend,
+    &prof_evt::DmaFlush,    &prof_evt::View,       &prof_evt::World,     &prof_evt::Vis,
+    &prof_evt::MarkLeaves,  &prof_evt::BspWalk,    &prof_evt::LmChain,   &prof_evt::TexChains,
+    &prof_evt::LmChains,    &prof_evt::Entities,   &prof_evt::EntCull,   &prof_evt::EntShade,
+    &prof_evt::EntColorLUT, &prof_evt::EntGeom,    &prof_evt::EntShadow, &prof_evt::EntBrush,
+    &prof_evt::Particles,   &prof_evt::AlphaSurfs, &prof_evt::TurbSurfs, &prof_evt::Sky,
+    &prof_evt::Ui,          &prof_evt::Overlay,    &prof_evt::Sound,     &prof_evt::Server,
+    &prof_evt::ClParse,     &prof_evt::ClScene,    &prof_evt::SndMix,    &prof_evt::FsIo,
+    &prof_evt::Music,       &prof_evt::Input,      &prof_evt::Cinematic,
+};
+
+constexpr u32 kNumEvents = static_cast<u32>(ArrayLength(s_events));
+
+static u32  s_frameIndex  = 0;
+static bool s_startFailed = false; // until the cvar goes back to 0: one warning, not one a frame
 
 static const cvar_t * s_frameLog = nullptr;
 
-// Files opened since the last dump, written out with it. A file opened while a level runs is a
-// synchronous read inside whatever frame asked for it, and without a name the log can only show
-// the spike. Loading a map opens hundreds; past the buffer only the count is kept.
+// Files opened since the last row, named in the log as they open. A file opened while a level
+// runs is a synchronous read inside whatever frame asked for it, and without a name the log can
+// only show the spike. Loading a map opens hundreds: past kMaxOpenNotes in a row only the count
+// is kept, which bounds what a load appends.
 constexpr int kMaxOpenNotes = 16;
+static int s_openCount = 0; // including the ones past the limit
 
-struct OpenNote
+void Finish()
 {
-    u32          frameIndex;
-    const char * kind; // "open" or "ready"
-    char         name[MAX_QPATH];
-};
+    // The vsync wait's worst wake latency over the run (gs.h): the DISPFB write has to land inside
+    // the blanking interval, about 1500 us. Once a run, so the formatting is fine here.
+    const ps2::gs::PresentClock & clock = ps2::gs::GetPresentClock();
+    char text[96];
+    std::snprintf(text, sizeof(text), "present: worst stamp-to-DISPFB %u us over %u presents",
+                  static_cast<unsigned>((static_cast<u64>(clock.worstWriteTicks) * 1000000u) / ps2::gs::kPresentTicksPerSec),
+                  static_cast<unsigned>(clock.frames));
+    flog::Note(flog::NoteKind::Text, s_frameIndex, text);
 
-static OpenNote s_openNotes[kMaxOpenNotes];
-static int s_openCount = 0; // including the ones past the buffer
-
-// Cycles to microseconds. Cold - only runs at dump time, so the 64-bit divide
-// (a libgcc call on the R5900) is fine; it is what the capture path exists to avoid.
-u32 ToMicrosec(u32 cycles)
-{
-    const u32 perMillisec = ps2::debug::ProfileCyclesPerMillisec();
-    if (perMillisec == 0)
-    {
-        return 0;
-    }
-    return static_cast<u32>((static_cast<u64>(cycles) * 1000u) / perMillisec);
+    // The End record lets the reader tell a completed capture from one cut short.
+    flog::Stop(s_frameIndex);
+    s_openCount = 0;
 }
 
-// Everything the frame log writes goes through Emit, and each dump ends with Commit. Emit prints
-// straight to stdout - the PCSX2 emulog's path - one call per row, as ever. With
-// PS2_QUAKE_FRAME_LOG_FILE (profile.h) a dump is built here instead and goes out at Commit: to
-// stdout as one write, and appended to <gamedir>/frame_log.txt with one open, write and close.
-// That is how a capture gets off a console, which has no stdout anyone reads; ps2_logfile can't
-// carry it, since every console print it copies is a USB write inside the frames being measured.
-void Emit(const char * format, ...) Q_PRINTF_FUNC(1, 2);
-
-#if PS2_QUAKE_FRAME_LOG_FILE
-
-// A dump: a 64-frame batch at a few hundred characters a row, its open notes and the header.
-constexpr int kOutBytes = 64 * 1024;
-static char s_out[kOutBytes];
-static int  s_outUsed    = 0;
-static bool s_outStarted = false; // the first dump of a run truncates the file
-static bool s_outFailed  = false; // and one that fails to write turns it off for the run
-
-void Emit(const char * format, ...)
-{
-    const int room = kOutBytes - s_outUsed;
-    if (room <= 1)
-    {
-        return;
-    }
-
-    va_list args;
-    va_start(args, format);
-    const int n = std::vsnprintf(s_out + s_outUsed, static_cast<size_t>(room), format, args);
-    va_end(args);
-
-    if (n > 0)
-    {
-        s_outUsed += (n < room) ? n : (room - 1);
-    }
-}
-
-void Commit()
-{
-    if (s_outUsed == 0)
-    {
-        return;
-    }
-
-    std::fputs(s_out, stdout);
-
-    // A disc build has nowhere to write it on a console (ps2::sys::DebugOutputGamedir).
-    const char * const dir = ps2::sys::DebugOutputGamedir();
-    if (dir == nullptr)
-    {
-        s_outFailed = true;
-    }
-
-    if (!s_outFailed)
-    {
-        char path[MAX_OSPATH];
-        std::snprintf(path, sizeof(path), "%s/frame_log.txt", dir);
-
-        const int flags = s_outStarted ? O_WRONLY : (O_WRONLY | O_CREAT | O_TRUNC);
-        const int fd    = open(path, flags, 0666);
-        bool written    = (fd >= 0);
-        if (fd >= 0)
-        {
-            written = (lseek(fd, 0, SEEK_END) >= 0) && (write(fd, s_out, static_cast<size_t>(s_outUsed)) == s_outUsed);
-            // A successful close on USB/HDD returns the iomanX slot, not 0 (see ps2-platform.md).
-            written = (close(fd) >= 0) && written;
-            written = (ps2::sys::SyncGameDataDevice() == 0) && written;
-        }
-        s_outStarted = true;
-
-        if (!written)
-        {
-            s_outFailed = true;
-            std::printf("FLOG#note,writing %s failed; stdout only from here\n", path);
-        }
-    }
-
-    s_outUsed = 0;
-    s_out[0]  = '\0';
-}
-
-#else // !PS2_QUAKE_FRAME_LOG_FILE
-
-void Emit(const char * format, ...)
-{
-    va_list args;
-    va_start(args, format);
-    std::vprintf(format, args);
-    va_end(args);
-}
-
-void Commit()
-{
-}
-
-#endif // PS2_QUAKE_FRAME_LOG_FILE
-
-bool Enabled()
+// Follows ps2_frame_log: starts the log when it goes on, finishes it when it goes off. Returns
+// whether the log is running. A float compare when nothing changes.
+bool SyncWithCvar()
 {
     if (s_frameLog == nullptr)
     {
         s_frameLog = Cvar_Get("ps2_frame_log", "0", 0); // <-- ENABLE FRAME LOG HERE
     }
-    return s_frameLog->value != 0.0f;
+
+    if (s_frameLog->value == 0.0f)
+    {
+        if (flog::Active())
+        {
+            Finish();
+        }
+        s_startFailed = false;
+        return false;
+    }
+
+    if (flog::Active())
+    {
+        return true;
+    }
+    if (s_startFailed || !flog::Start(kColumns, kNumColumns))
+    {
+        s_startFailed = true;
+        return false;
+    }
+
+    // What the columns mean beyond their names; the decoder adds that timings are microseconds.
+    char text[160];
+    std::snprintf(text, sizeof(text),
+                  "sndFree is the free bytes of audsrv's %d-byte ring at the frame's submit; -1 held, -2 sent nothing (the last send still out, or held back behind a read)",
+                  ps2::audio::DeviceRingBytes());
+    flog::Note(flog::NoteKind::Text, s_frameIndex, text);
+    flog::Note(flog::NoteKind::Text, s_frameIndex,
+               "aioBytes is what the background loader landed during the frame; aioQ its requests in flight at the capture");
+    flog::Note(flog::NoteKind::Text, s_frameIndex,
+               "sndQuery and sndPlay are the slowest free-space and play RPCs of the sends finished since the last row, in microseconds");
+    flog::Note(flog::NoteKind::Text, s_frameIndex,
+               "logBusy: a frame-log flush was being written at the capture; logFlush: one started since the row before");
+    return true;
 }
 
-// Writes every sample the batch holds and empties it. Callers decide whether a
-// partial batch is worth writing; see FrameLogFlush and FrameLogFinish.
-void WriteBatch()
+Q_ALWAYS_INLINE u32 AsU32(const int value)
 {
-    if (!s_headerDone)
-    {
-        s_headerDone = true;
-        Emit("FLOG#hdr,frame,"
-                    "Frame,VSync,GsWait,DmaSend,DmaFlush,View,World,Vis,MarkLeaves,BspWalk,LmChain,"
-                    "TexChains,LmChains,Entities,EntCull,EntShade,EntColorLUT,EntGeom,EntShadow,EntBrush,"
-                    "Particles,AlphaSurfs,TurbSurfs,Sky,Ui,Overlay,Sound,Server,ClParse,ClScene,SndMix,FsIo,Music,Input,Cinematic,"
-                    "nodes,surfs,surfsAlpha,surfsTurb,skyFaces,tris,trisClipped,trisCulled,"
-                    "clipNear,clipNoNear,clipMixed,clipFar,clipMaxV,"
-                    "boxesCulled,batches,entities,particles,dlights,"
-                    "lmAtlases,lmStyle,lmDynamic,lmRestore,"
-                    "vramUploads,vramOomSyncs,vramResident,"
-                    "chainKB,chainKicks,chainDrains,sndFree,aioBytes,aioQ,sndQuery,sndPlay\n");
-        Emit("FLOG#note,timings are microseconds\n");
-        Emit("FLOG#note,sndFree is the free bytes of audsrv's %d-byte ring at the frame's submit; -1 held, -2 sent nothing (the last send still out, or held back behind a read)\n",
-             ps2::audio::DeviceRingBytes());
-        Emit("FLOG#note,aioBytes is what the background loader landed during the frame; aioQ its requests in flight at the capture\n");
-        Emit("FLOG#note,sndQuery and sndPlay are the slowest free-space and play RPCs of the sends finished since the last row, in microseconds\n");
-    }
-
-    // Built into one buffer and written with a single printf: every call is a
-    // round trip to the IOP, so a per-column printf would turn the dump from
-    // one stretched frame into several. The timings go through a loop rather
-    // than a fixed argument list so adding an event needs no changes here.
-    for (int i = 0; i < s_count; ++i)
-    {
-        const FrameSample & s = s_samples[i];
-
-        char line[640];
-        int at = std::snprintf(line, sizeof(line), "FLOG,%u", s.frameIndex);
-
-        for (int e = 0; e < kNumEvents && at > 0 && at < static_cast<int>(sizeof(line)); ++e)
-        {
-            at += std::snprintf(line + at, sizeof(line) - static_cast<size_t>(at),
-                                ",%u", ToMicrosec(s.cycles[e]));
-        }
-
-        if (at > 0 && at < static_cast<int>(sizeof(line)))
-        {
-            std::snprintf(line + at, sizeof(line) - static_cast<size_t>(at),
-                          ",%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,"
-                          "%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%d,%u,%u\n",
-                          s.nodes, s.surfs, s.surfsAlpha, s.surfsTurb, s.skyFaces,
-                          s.tris, s.trisClipped, s.trisCulled,
-                          s.trisClipNearOnly, s.trisClipNoNear, s.trisClipMixed,
-                          s.trisClipFar, s.clipMaxVerts, s.boxesCulled,
-                          s.batches, s.entities, s.particles, s.dlights,
-                          s.lmAtlases, s.lmStyle, s.lmDynamic, s.lmRestore,
-                          s.vramUploads, s.vramOomSyncs, s.vramResident,
-                          s.chainKB, s.chainKicks, s.chainDrains, s.sndFree, s.aioBytes, s.aioQ,
-                          ToMicrosec(s.sndQueryCycles), ToMicrosec(s.sndPlayCycles));
-        }
-
-        Emit("%s", line);
-    }
-
-    for (int i = 0; i < s_openCount && i < kMaxOpenNotes; ++i)
-    {
-        Emit("FLOG#%s,%u,%s\n", s_openNotes[i].kind, s_openNotes[i].frameIndex, s_openNotes[i].name);
-    }
-    if (s_openCount > kMaxOpenNotes)
-    {
-        Emit("FLOG#open,%u,+%d more\n", s_frameIndex, s_openCount - kMaxOpenNotes);
-    }
-    s_openCount = 0;
-
-    s_count    = 0;
-    s_skipNext = true; // this frame just absorbed the whole dump
+    return static_cast<u32>(value);
 }
 
 } // namespace
 
 void FrameLogCapture()
 {
-    if (!Enabled())
+    if (!SyncWithCvar())
     {
         return;
     }
 
     ++s_frameIndex;
 
-    // The previous dump stretched this frame; logging it would read as a spike
-    // in the renderer rather than in the logging.
-    if (s_skipNext)
+    // Opens past the per-row limit, counted only, charged to this row as the named ones were.
+    if (s_openCount > kMaxOpenNotes)
     {
-        s_skipNext = false;
+        flog::NoteCount(flog::NoteKind::OpensSkipped, s_frameIndex, static_cast<u32>(s_openCount - kMaxOpenNotes));
+    }
+    s_openCount = 0;
+
+    // Written in place: the row is the appender's bytes, no copy of a sample in between. Dropped
+    // (both halves taken) is counted, and the decoder says how much at the next record.
+    u32 * const row = flog::ReserveRow(s_frameIndex, flog::RowFlags());
+    if (row == nullptr)
+    {
         return;
     }
 
-    if (s_count >= kBatchFrames)
+    u32 * v = row;
+    for (u32 i = 0; i < kNumEvents; ++i)
     {
-        return; // Batch already full and waiting on FrameLogFlush.
-    }
-
-    FrameSample & s = s_samples[s_count++];
-    s.frameIndex = s_frameIndex;
-
-    static const ps2::debug::ProfileEvent * const s_events[kNumEvents] = {
-        &prof_evt::Frame,       &prof_evt::VSync,      &prof_evt::GsWait,    &prof_evt::DmaSend,
-        &prof_evt::DmaFlush,    &prof_evt::View,       &prof_evt::World,     &prof_evt::Vis,
-        &prof_evt::MarkLeaves,  &prof_evt::BspWalk,    &prof_evt::LmChain,   &prof_evt::TexChains,
-        &prof_evt::LmChains,    &prof_evt::Entities,   &prof_evt::EntCull,   &prof_evt::EntShade,
-        &prof_evt::EntColorLUT, &prof_evt::EntGeom,    &prof_evt::EntShadow, &prof_evt::EntBrush,
-        &prof_evt::Particles,   &prof_evt::AlphaSurfs, &prof_evt::TurbSurfs, &prof_evt::Sky,
-        &prof_evt::Ui,          &prof_evt::Overlay,    &prof_evt::Sound,     &prof_evt::Server,
-        &prof_evt::ClParse,     &prof_evt::ClScene,    &prof_evt::SndMix,    &prof_evt::FsIo,
-        &prof_evt::Music,       &prof_evt::Input,      &prof_evt::Cinematic,
-    };
-    for (int i = 0; i < kNumEvents; ++i)
-    {
-        s.cycles[i] = s_events[i]->lastFrameCycles;
+        *v++ = s_events[i]->lastFrameCycles;
     }
 
     // All of these still hold the finished frame's values here: the view counters are cleared at
     // the top of view::RenderFrame, the submission counters by rs::BeginFrame and the lightmap
     // ones by lm::BeginFrame, none of which has run yet for the new frame.
     const view::DrawStats & d = view::GetStats();
-    s.nodes          = d.nodesWalked;
-    s.surfs          = d.surfaces;
-    s.surfsAlpha     = d.surfacesAlpha;
-    s.surfsTurb      = d.surfacesTurb;
-    s.skyFaces       = d.skyFaces;
-    s.boxesCulled    = d.boxesCulled;
-    s.entities       = d.entities;
-    s.dlights        = d.dlights;
-
-    const rs::DrawStats & r = rs::GetStats();
-    s.tris             = r.trisDrawn;
-    s.trisClipped      = r.trisClipped;
-    s.trisCulled       = r.trisCulled;
-    s.trisClipNearOnly = r.trisClipNearOnly;
-    s.trisClipNoNear   = r.trisClipNoNear;
-    s.trisClipMixed    = r.trisClipMixed;
-    s.trisClipFar      = r.trisClipFar;
-    s.clipMaxVerts     = r.clipMaxVerts;
-    s.batches          = r.drawBatches;
-    s.particles        = r.particles;
+    const rs::DrawStats &   r = rs::GetStats();
+    *v++ = AsU32(d.nodesWalked);
+    *v++ = AsU32(d.surfaces);
+    *v++ = AsU32(d.surfacesAlpha);
+    *v++ = AsU32(d.surfacesTurb);
+    *v++ = AsU32(d.skyFaces);
+    *v++ = AsU32(r.trisDrawn);
+    *v++ = AsU32(r.trisClipped);
+    *v++ = AsU32(r.trisCulled);
+    *v++ = AsU32(r.trisClipNearOnly);
+    *v++ = AsU32(r.trisClipNoNear);
+    *v++ = AsU32(r.trisClipMixed);
+    *v++ = AsU32(r.trisClipFar);
+    *v++ = AsU32(r.clipMaxVerts);
+    *v++ = AsU32(d.boxesCulled);
+    *v++ = AsU32(r.drawBatches);
+    *v++ = AsU32(d.entities);
+    *v++ = AsU32(r.particles);
+    *v++ = AsU32(d.dlights);
 
     const lm::Stats & l = lm::GetStats();
-    s.lmAtlases = l.atlases;
-    s.lmStyle   = l.styleUpdates;
-    s.lmDynamic = l.dynamicUpdates;
-    s.lmRestore = l.restoreUpdates;
+    *v++ = AsU32(l.atlases);
+    *v++ = AsU32(l.styleUpdates);
+    *v++ = AsU32(l.dynamicUpdates);
+    *v++ = AsU32(l.restoreUpdates);
 
-    const vram::Stats v = vram::GetStats();
-    s.vramUploads  = v.uploadsThisFrame;
-    s.vramOomSyncs = v.oomSyncsThisFrame;
-    s.vramResident = v.residentTextures;
+    const vram::Stats vs = vram::GetStats();
+    *v++ = AsU32(vs.uploadsThisFrame);
+    *v++ = AsU32(vs.oomSyncsThisFrame);
+    *v++ = AsU32(vs.residentTextures);
 
     // cmdbuf::EndFrame has not run for the new frame either, so these are still the finished
     // frame's. Rounded to KB because the interesting comparison is against a half, which is
     // cmdbuf::kHalfBytes.
-    s.chainKB     = static_cast<int>(cmdbuf::BytesLastFrame() / 1024u);
-    s.chainKicks  = cmdbuf::KicksLastFrame();
-    s.chainDrains = cmdbuf::EmergencyDrainsLastFrame();
+    *v++ = cmdbuf::BytesLastFrame() / 1024u;
+    *v++ = AsU32(cmdbuf::KicksLastFrame());
+    *v++ = AsU32(cmdbuf::EmergencyDrainsLastFrame());
 
     // The finished frame's SNDDMA_Submit (S_Update runs after SCR_UpdateScreen's rollover, so its
     // reading belongs to the row being captured here).
-    s.sndFree = ps2::audio::SubmitFreeBytes();
+    *v++ = AsU32(ps2::audio::SubmitFreeBytes());
 
     const ps2::aio::Stats aio = ps2::aio::TakeFrameStats();
-    s.aioBytes = static_cast<int>(aio.bytesLanded);
-    s.aioQ     = static_cast<int>(aio.queueDepth);
+    *v++ = aio.bytesLanded;
+    *v++ = aio.queueDepth;
 
-    ps2::audio::TakeSubmitTimes(s.sndQueryCycles, s.sndPlayCycles);
+    u32 queryCycles = 0;
+    u32 playCycles  = 0;
+    ps2::audio::TakeSubmitTimes(queryCycles, playCycles);
+    *v++ = queryCycles;
+    *v++ = playCycles;
+
+    PS2_AssertMsg(static_cast<u32>(v - row) == kNumColumns, "Frame log row doesn't match its columns!");
+    flog::CommitRow();
 }
 
-void FrameLogFlush()
+void FrameLogUpdate()
 {
-    if (s_count < kBatchFrames || !Enabled())
+    if (SyncWithCvar())
     {
-        return;
+        flog::Update();
     }
-    WriteBatch();
-    Commit();
 }
 
 void FrameLogFinish()
 {
-    if (!Enabled())
+    if (flog::Active())
     {
-        return;
+        Finish();
     }
-
-    // Whatever is left has nowhere else to go - this is the end of the run.
-    if (s_count > 0)
-    {
-        WriteBatch();
-    }
-
-    // The vsync wait's worst wake latency over the run (gs.h): the DISPFB write has to land inside
-    // the blanking interval, about 1500 us.
-    const ps2::gs::PresentClock & clock = ps2::gs::GetPresentClock();
-    Emit("FLOG#note,present: worst stamp-to-DISPFB %u us over %u presents\n",
-         static_cast<unsigned>((static_cast<u64>(clock.worstWriteTicks) * 1000000u) / ps2::gs::kPresentTicksPerSec),
-         static_cast<unsigned>(clock.frames));
-
-    // Lets the reader tell a completed capture from one the emulator cut short.
-    Emit("FLOG#end,%u\n", s_frameIndex);
-    Commit();
-    std::fflush(stdout);
 }
 
-static void NoteFile(const char * const kind, const char * const fileName)
+static void NoteFile(const flog::NoteKind kind, const char * const fileName)
 {
-    if (!Enabled())
+    if (!SyncWithCvar())
     {
         return;
     }
+
+    // The row the note is charged to: the frame being measured now, which FrameLogCapture will
+    // number one past the last row it wrote.
     if (s_openCount < kMaxOpenNotes)
     {
-        // The row the note is charged to: the frame being measured now, which FrameLogCapture
-        // will number one past the last row it wrote.
-        OpenNote & note = s_openNotes[s_openCount];
-        note.frameIndex = s_frameIndex + 1;
-        note.kind       = kind;
-        std::snprintf(note.name, sizeof(note.name), "%s", (fileName != nullptr) ? fileName : "?");
+        flog::Note(kind, s_frameIndex + 1, (fileName != nullptr) ? fileName : "?");
     }
     ++s_openCount;
 }
 
 void FrameLogNoteOpen(const char * fileName)
 {
-    NoteFile("open", fileName);
+    NoteFile(flog::NoteKind::Open, fileName);
 }
 
 void FrameLogNoteReady(const char * fileName)
 {
-    NoteFile("ready", fileName);
+    NoteFile(flog::NoteKind::Ready, fileName);
 }
 
 void FrameLogMarkMap(const char * mapName)
 {
-    if (!Enabled())
+    if (SyncWithCvar())
     {
-        return;
+        flog::Note(flog::NoteKind::Map, s_frameIndex, (mapName != nullptr) ? mapName : "?");
     }
-    Emit("FLOG#map,%u,%s\n", s_frameIndex, (mapName != nullptr) ? mapName : "?");
-    Commit();
 }
 
 } // namespace ps2::debug

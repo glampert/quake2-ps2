@@ -1,7 +1,7 @@
 #pragma once
 /* ================================================================================================
  * File: profile.h
- * Brief: Profile events shared by more than one source file, and the CSV frame log.
+ * Brief: Profile events shared by more than one source file, and the frame log's entry points.
  *
  *        Mostly renderer events, but not exclusively: the frame log writes one column
  *        per event and so needs every one of them declared in a single place. Sound
@@ -71,27 +71,19 @@ PS2_PROFILE_DECLARE_EVENT(Cinematic);
 // Frame log
 // ------------------------------------------------------------------------------------------------
 //
-// Buffers per-frame timings and draw statistics in RAM and dumps them to stdout
-// in batches as CSV, for offline analysis of a whole run (the attract loop, a
-// map cycle) rather than squinting at the on-screen overlay.
+// One binary row per frame, the timings above and the draw and system counters, appended to
+// <gamedir>/frame_log.qflg for offline analysis of a whole run (the attract loop, a map cycle)
+// rather than squinting at the on-screen overlay. On while "ps2_frame_log" is 1.
 //
-// The dump is the expensive part, so it never happens inside the measurement:
-// Capture() only writes to a RAM buffer, and Flush() - which does the printf -
-// is called from the main loop *outside* the Frame scope. The frame a dump
-// lands in is still stretched by it, so that one sample is discarded rather
-// than logged as a spurious spike.
+// Capturing a row is a copy of the frame's values into one half of a double buffer, no text
+// formatting; a background thread (system/background_writer.h) writes the other half to the drive
+// while the main thread sleeps, so no frame is stretched by the log or left out of it. The format
+// and the file are debug/frame_log.h's; src/tools/scripts/frame_log/decode_qflg.py reads it back
+// as the FLOG text rows the other scripts in that directory take (and any of them takes the .qflg
+// itself).
 //
-// Rows are prefixed "FLOG" so they can be grepped out of a PCSX2 emulog that
-// has the engine's own console output mixed in.
-//
-// PS2_QUAKE_FRAME_LOG_FILE 1 also appends every dump to <gamedir>/frame_log.txt,
-// one open/write/close each: how a capture gets off a console, which has no
-// stdout anyone reads. It ships as 0. Set it here, or for one build pass
-// -DPS2_QUAKE_FRAME_LOG_FILE=1 in CONFIG_DEFS (make doesn't track flags, so clear
-// build/<config>/src first). It only matters with PS2_QUAKE_PROFILE on.
-#ifndef PS2_QUAKE_FRAME_LOG_FILE
-#define PS2_QUAKE_FRAME_LOG_FILE 0
-#endif
+// It works the same in PCSX2 (host:) and on a console (USB, HDD). A disc build on a console has
+// nowhere to write it.
 
 namespace ps2::debug {
 
@@ -100,34 +92,33 @@ namespace ps2::debug {
 // this reads.
 void FrameLogCapture();
 
-// Writes a full batch to stdout, if one is ready. Cheap no-op otherwise. Call
-// from the main loop with the Frame profile scope closed.
-void FrameLogFlush();
+// Once a frame from the main loop: follows ps2_frame_log (starts or finishes the log) and starts
+// a flush when one is due. Never waits for the drive.
+void FrameLogUpdate();
 
 // Emits a marker row so a run can be split by map. Called from PS2_BeginRegistration.
 void FrameLogMarkMap(const char * mapName);
 
-// Records a file being opened, written as an "FLOG#open,<row>,<name>" line with the next dump -
-// the row being the one whose columns are charged with the read. Called from FS_FOpenFile
-// through PS2_FrameLogNoteOpen, so every mid-level load names itself in the log. Note that
-// SV_Frame and CL_ReadPackets, where most of those happen, run before the frame's rollover: the
-// read then stretches the Frame of the row after (see debug/engine_profile.h).
+// Records a file being opened, written as an "FLOG#open,<row>,<name>" line - the row being the
+// one whose columns are charged with the read. Called from FS_FOpenFile through
+// PS2_FrameLogNoteOpen, so every mid-level load names itself in the log. Note that SV_Frame and
+// CL_ReadPackets, where most of those happen, run before the frame's rollover: the read then
+// stretches the Frame of the row after (see debug/engine_profile.h).
 void FrameLogNoteOpen(const char * fileName);
 
 // Names an asset the background loader finished in the frame being measured (FLOG#ready): the
 // scripts pair it with the FLOG#open of the same name for the request-to-ready latency.
 void FrameLogNoteReady(const char * fileName);
 
-// Ends the log: writes whatever the batch still holds, rather than waiting for
-// it to fill, then an "FLOG#end" row. Call once when a run finishes - without it
-// the last partial batch is lost, and a capture cut short by a crash reads the
-// same as one that ran to completion.
+// Ends the log: the run's closing note, then an End record ("FLOG#end"), and waits until all of
+// it is on the drive. Call once when a run finishes: a capture cut short by a crash then reads
+// differently from one that ran to completion. Turning ps2_frame_log off does the same.
 void FrameLogFinish();
 
 #if !PS2_QUAKE_PROFILE
 // No-op stubs for when the profiler is disabled.
 inline void FrameLogCapture() {}
-inline void FrameLogFlush() {}
+inline void FrameLogUpdate() {}
 inline void FrameLogMarkMap(const char *) {}
 inline void FrameLogNoteOpen(const char *) {}
 inline void FrameLogNoteReady(const char *) {}

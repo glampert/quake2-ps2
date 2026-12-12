@@ -29,8 +29,8 @@
  *        Streams read with raw fread (the demo and cinematic readers) are not seen.
  *
  *        The lines stay in RAM until the load ends, then go to stdout and are appended to
- *        <gamedir>/io_log.txt with one open/write/close, as frame_log.txt is: the log's own
- *        writes stay out of the load they measure. Each boot starts the file afresh. The in-game
+ *        <gamedir>/io_log.txt with one open/write/close: the log's own writes stay out of the
+ *        load they measure. Each boot starts the file afresh. The in-game
  *        console says when a load starts being recorded and where it was written, or why the
  *        write failed: on a console nothing reads stdout, so that is how a run is checked. The load trace with ps2_logfile 1 costs about
  *        23 ms per line on a USB drive, which is why it can't be used for this.

@@ -70,7 +70,7 @@ MAX_DIR_DEPTH = 8
 
 # What a run of the game leaves in baseq2/, and what no PS2 build reads.
 SKIPPED_DIRS = {"save", "scrnshot"}
-SKIPPED_FILES = {"quake2.log", "frame_log.txt", "io_log.txt", "condump.txt", "stats.log"}
+SKIPPED_FILES = {"quake2.log", "frame_log.txt", "frame_log.qflg", "io_log.txt", "condump.txt", "stats.log"}
 SKIPPED_SUFFIXES = {".dll", ".so", ".dylib", ".exe"}
 
 

@@ -100,8 +100,11 @@ paths:
 - **The LTO builds' code is 93 KB larger** (2026-12-13: release `.text` 1435 → 1531 KB, data
   and bss ~2 KB smaller), from inlining across files; the `-Os` files keep their size
   optimization. That much less heap for a level. No MapCycle has been run on an LTO build
-  yet: run `ps2_testmaps` on `profile_lto` before `release_lto` ships, against the worst
-  moment above.
+  yet. `ps2_testmaps` is debug-only (`map_cycle.cpp` is behind `PS2_QUAKE_DEBUG`; a
+  `profile_lto` run with it set just plays the attract loop), and the presets refuse Debug +
+  LTO, so it needs a scratch tree configured with the check lifted, as the LTO save test was
+  ([performance.md](performance.md)), against a plain debug cycle. Its LTO is -O2's, not
+  release's, so compare the sbrk headroom and peaks, not the code size.
 
 Reference summaries live in `build/baselines/` (local, untracked): `mapcycle-fbl0` (before
 free-before-load), `mapcycle-fbl1`, `mapcycle-mip0`/`mip1`, `mapcycle-vwep`,

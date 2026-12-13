@@ -18,12 +18,15 @@ paths:
   glibc with `_FORTIFY_SOURCE` (see [backend-cpp.md](backend-cpp.md)). The label moves from
   Ubuntu 24.04 to 26.04 between 2026-10-19 and 11-19. `ps2.yml` gets the GCC of the
   Alpine release under the pinned image, on musl, with Alpine's CMake and samurai as its Ninja
-  (`apk add samurai`, which installs `/usr/bin/ninja`; checked in the edge package index on
-  2026-12-13, not yet in 3.24's). Linux file names are case-sensitive and this Mac's APFS volume
+  (`apk add samurai`, which installs `/usr/bin/ninja`; samurai 1.2-r8 in the pinned image's
+  Alpine 3.24, 2026-12-13). Linux file names are case-sensitive and this Mac's APFS volume
   isn't, so an include or CMakeLists.txt path in the wrong case builds locally and fails CI.
 - The first `ps2.yml` run (2026-10-19, `0e1e997`, still the Makefile) passed in 82 s: 14 s to
   pull the image, 38 s for the debug build, 14 s for the release one. Host tools and vclpp
   built warning-free under the image's GCC 15.2.
+- The first CMake run (2026-12-13, `230ff81` on the `cmake` branch, all ten presets) passed
+  warning-free in 10 min: debug 105 s (with oxide-vusl and the host tools), then 47-54 s for
+  each other preset, the LTO ones included, and 252 s for the five disc builds.
 
 ## The ps2sdk image
 

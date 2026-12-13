@@ -189,8 +189,10 @@ are packaged from local builds, as described below.
 | `PS2_QUAKE_DEBUG` (tests, debug-only code) | in | compiled out | compiled out |
 | `PS2_QUAKE_PROFILE` (profiler, frame log, `ps2_perftest`) | in | compiled out | in |
 
-`release` keeps every debug tool out: it is what ships. `profile` is `release` with the
-profiler and the frame log in, which is what a performance capture runs, on PCSX2 or a console.
+`release` keeps every debug tool out; `release_lto`, the same with link-time optimization, is
+what ships (and `iso_release_lto` its disc build). `profile` is `release` with the profiler and
+the frame log in, which is what a performance capture runs, on PCSX2 or a console; `profile_lto`
+measures the build that ships.
 
 Two variants of those build with **link-time optimization** (`-flto`): `profile_lto` and
 `release_lto`. GCC then optimizes across source files at the link, inlining across them in
@@ -236,8 +238,9 @@ with `-DQ2_STRIP_ELF=OFF` to ship the unstripped ELF as `quake2.elf` instead.
 | `clean` | Removes the tree's objects and ELF (not the shared host tools). `rm -rf build/<preset>` starts it over. |
 
 To cut a release, [make_github_release.sh](src/tools/scripts/make_github_release.sh) `[-f] [-u]
-[version]` builds the `debug`, `release`, `iso_debug` and `iso_release` presets from empty
-trees, then packages each config's `quake2.elf` and its disc build (as `quake2_disc.elf`) with
+[version]` builds the `debug`, `release_lto`, `iso_debug` and `iso_release_lto` presets from
+empty trees, then packages each config's `quake2.elf` and its disc build (as `quake2_disc.elf`;
+the release package ships the LTO builds, see [Build configurations](#build-configurations)) with
 [make_iso.py](src/tools/scripts/make_iso.py), `LICENSE`,
 [RELEASE_NOTES.txt](misc/RELEASE_NOTES.txt) (its `@VERSION@` and `@COMMIT@` filled in, so it points
 to the exact source), an empty `baseq2/` tree and the committed `config.cfg` into

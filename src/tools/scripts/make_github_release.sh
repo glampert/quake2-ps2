@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 #
-# Builds the GitHub release packages from clean trees: the debug, release,
-# iso_debug and iso_release CMake presets, each from an empty build/<preset>/
+# Builds the GitHub release packages from clean trees: the debug, release_lto,
+# iso_debug and iso_release_lto CMake presets, each from an empty build/<preset>/
 # (the disc builds' ELFs alone, not their images), then github_rel_<version>/
-# at the repo root with one folder and one zip per config:
+# at the repo root with one folder and one zip per config (debug, and release,
+# which ships the LTO builds):
 #
 #   q2ps2_<config>_<version>/
 #     quake2.elf
 #     quake2_unstripped.elf  only with -u
-#     quake2_disc.elf        the config's disc build (build/iso_<config>/)
+#     quake2_disc.elf        the config's disc build (build/iso_debug/ or
+#                            build/iso_release_lto/)
 #     quake2_disc_unstripped.elf  only with -u
 #     make_iso.py            makes a disc image from quake2_disc.elf and the
 #                            player's baseq2/
@@ -88,9 +90,19 @@ if ! git diff --quiet HEAD -- baseq2/config.cfg; then
     echo "warning: baseq2/config.cfg differs from HEAD; the packages ship the committed one." >&2
 fi
 
+# The packages and the presets they ship: "<package config>:<preset>:<disc preset>". The release
+# package is the link-time optimized build since 2026-12-13: on a console it cut the demos' CPU
+# work 1.2-2.1% for 93 KB more code (.claude/rules/performance.md, memory-budget.md).
+packages=(debug:debug:iso_debug release:release_lto:iso_release_lto)
+presets=()
+for entry in "${packages[@]}"; do
+    IFS=: read -r _ preset disc_preset <<< "$entry"
+    presets+=("$preset" "$disc_preset")
+done
+
 # Each preset from an empty tree. The disc builds' plain presets make the ELF alone: their
 # -image presets would also make an image from the repo's baseq2/.
-for preset in debug release iso_debug iso_release; do
+for preset in "${presets[@]}"; do
     echo "==> cmake --workflow --preset $preset"
     rm -rf "build/$preset"
     cmake --workflow --preset "$preset" || die "the $preset build failed"
@@ -99,9 +111,9 @@ done
 elfs=(quake2.elf)
 [ "$unstripped" -eq 0 ] || elfs+=(quake2_unstripped.elf)
 
-for config in debug release iso_debug iso_release; do
+for preset in "${presets[@]}"; do
     for elf in "${elfs[@]}"; do
-        [ -f "build/$config/$elf" ] || die "build/$config/$elf is missing after the build"
+        [ -f "build/$preset/$elf" ] || die "build/$preset/$elf is missing after the build"
     done
 done
 
@@ -109,15 +121,16 @@ done
 rm -rf "$out_dir"
 mkdir -p "$out_dir"
 
-for config in debug release; do
+for entry in "${packages[@]}"; do
+    IFS=: read -r config preset disc_preset <<< "$entry"
     name="q2ps2_${config}_${version}"
     pkg="$out_dir/$name"
 
     echo "==> packaging $name"
     mkdir -p "$pkg/baseq2/music" "$pkg/baseq2/players" "$pkg/baseq2/video"
     for elf in "${elfs[@]}"; do
-        cp "build/$config/$elf" "$pkg/"
-        cp "build/iso_$config/$elf" "$pkg/${elf/quake2/quake2_disc}"
+        cp "build/$preset/$elf" "$pkg/"
+        cp "build/$disc_preset/$elf" "$pkg/${elf/quake2/quake2_disc}"
     done
     cp "$make_iso" "$pkg/"
     cp LICENSE "$pkg/"

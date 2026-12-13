@@ -50,9 +50,11 @@ every backend cvar. Add new ones there, with their debug/release defaults and fl
   tool's failure says `error:`, and a failed VU build leaves the previous run's `.vsm` and `.o`
   in `build/<preset>/vu/`, so what is there may not be what the sources say.
 - The configs (README, "Build configurations"): `debug` (`-O2`, asserts, debug tools,
-  profiler), `release` (`-O3`, none of them: what ships), `profile` (release plus
+  profiler), `release` (`-O3`, none of them), `profile` (release plus
   `PS2_QUAKE_PROFILE`: the profiler, the frame log, `ps2_perftest`; what captures run),
-  `profile_lto` and `release_lto` (the same with `-flto`). The symbols are in
+  `profile_lto` and `release_lto` (the same with `-flto`). **`release_lto` and
+  `iso_release_lto` are what ships** (`make_github_release.sh`, since 2026-12-13), so
+  `profile_lto` is the capture that measures the shipped code. The symbols are in
   `quake2_unstripped.elf` next to each stripped ELF. `--target run` launches PCSX2.
 - The disc builds are `iso_debug`, `iso_release`, `iso_release_lto`, `iso_profile` and
   `iso_profile_lto` (`PS2_QUAKE_ISO=1`): data off a CD/DVD image for Open PS2 Loader or PCSX2,

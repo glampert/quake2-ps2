@@ -495,8 +495,9 @@ paths:
   KB (+6.3%; release 1435 → 1531 KB), RAM the levels lose
   ([memory-budget.md](memory-budget.md)). PCSX2 charges per instruction and models no cache, so
   a console capture (`iso_profile` against `iso_profile_lto`, or the USB/HDD `profile` pair) is
-  what decides whether `release_lto` ships: the larger code could cost I-cache misses that PCSX2
-  can't show.
+  what decided whether `release_lto` ships: the larger code could cost I-cache misses that PCSX2
+  can't show. It did not (the console captures below), and the release packages ship
+  `release_lto` and `iso_release_lto` since 2026-12-13 (the user's call).
 - **LTO on the console (2026-12-13, NTSC forced, `profile` and `profile_lto` at `4e8080a`, one
   run each from USB and from HDD, `build/baselines/profile_lto/`):** the CPU columns move the
   same on both drives, so they are the code, not the run: TexChains -7.0/-6.5% (USB/HDD),

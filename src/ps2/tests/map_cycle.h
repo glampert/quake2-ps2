@@ -9,10 +9,14 @@
  *        one is built. Playing the units in order reproduces the real sequence of those
  *        transitions, which is where every out-of-memory failure in this port has happened.
  *
+ *        Built into the debug and the profile builds: the memory it measures depends on the
+ *        code's size, so the optimized builds have to be measurable too (profile_lto against
+ *        profile). It needs only the heap's statistics, which every build keeps.
+ *
  * This source code is released under the GNU GPL v2 license.
  * ================================================================================================ */
 
-#if PS2_QUAKE_DEBUG
+#if PS2_QUAKE_DEBUG || PS2_QUAKE_PROFILE
 namespace ps2::test {
 
 // Advances the map cycle test by one frame. Call every frame from PS2_EndFrame.
@@ -23,4 +27,4 @@ namespace ps2::test {
 void RunMapCycle();
 
 } // namespace ps2::test
-#endif // PS2_QUAKE_DEBUG
+#endif // PS2_QUAKE_DEBUG || PS2_QUAKE_PROFILE

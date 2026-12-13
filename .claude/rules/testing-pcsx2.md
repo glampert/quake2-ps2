@@ -103,8 +103,9 @@ Four traps. Each looks like a game crash or hang:
 
 ## Built-in tests (debug builds; set the cvar via config.cfg or the Qcommon_Init hook)
 
-- `ps2_testmaps 1`: MapCycle over all 39 maps. Prints per-map memory lines plus a "load peak"
-  line per transition. ~15 min, each level's autosave holding the save notice up a second. See
+- `ps2_testmaps 1`: MapCycle over all 39 maps, in the profiling builds too (`profile`,
+  `profile_lto`, since 2026-12-13), whose code size is release's. Prints per-map memory lines
+  plus a "load peak" line per transition. ~15 min, each level's autosave holding the save notice up a second. See
   [memory-budget.md](memory-budget.md).
 - On a console without a keyboard, the Options menu's debug page (debug_menu.cpp) starts
   `ps2_perftest` and `ps2_testmaps`, toggles `ps2_logfile` and `ps2_test_quit`, runs the IOP

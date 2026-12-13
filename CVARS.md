@@ -145,8 +145,9 @@ picture.
 
 ## Bring-up scenes and tests
 
-All debug builds only, apart from `ps2_test_quit`, which profiling builds register too (for the
-perf test).
+All debug builds only, apart from `ps2_test_quit`, `ps2_testmaps` and `ps2_testmaps_dwell`,
+which the profiling builds register too (for the perf test, and to measure the optimized
+code's memory with the map cycle).
 
 | Cvar | Debug | Release | Flags | Description |
 | --- | --- | --- | --- | --- |
@@ -156,7 +157,7 @@ perf test).
 | `ps2_testcube_vulerp` | `0` | — | | Draw the cube through the MD2 keyframe-lerp VU path. |
 | `ps2_testcin` | `0` | — | | Play every stock cinematic in turn. |
 | `ps2_testaio` | `0` | — | | Background loader self-test: a fixed file list read through the loader and through `FS_LoadFile` and compared, as the drive is and throttled to 900 KB/s, with a main-thread read timed every frame meanwhile; ends in `AioTest: PASS`/`FAIL`, then quits unless `ps2_test_quit` is 0. |
-| `ps2_testmaps` | `0` | — | | Load all 39 stock maps in order, logging memory use per map; a map that takes over 240 s to load is skipped. The debug page's "start map cycle" sets it. |
+| `ps2_testmaps` | `0` | — | | Load all 39 stock maps in order, logging memory use per map; a map that takes over 240 s to load is skipped. Debug and profiling builds. The debug page's "start map cycle" sets it. |
 | `ps2_testmaps_dwell` | `8` | — | | Seconds `ps2_testmaps` stays in each map once loaded. |
 | `ps2_testsaves` | `0` | — | | Save game test: 1 = the boot drive (host files under PCSX2), 2 = the boot drive and the memory card, 3 = load an earlier run's save from the boot drive only. |
 | `ps2_test_quit` | `1` | — | | Quit the game when the perf test, the map cycle or the save test finishes; 0 keeps it up, with the test's cvar back at 0, for the next test. The debug page's "quit after a test" sets it. |

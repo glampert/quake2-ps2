@@ -103,6 +103,15 @@ paths:
   too (since 2026-12-13; it was debug-only, and a `profile_lto` run with it set just played
   the attract loop), so `profile` against `profile_lto` measures what the larger code costs
   the worst moment, with release's code size give or take the profiler.
+- **MapCycle, `profile` against `profile_lto` (2026-12-13, `39a5863`, pkz, PCSX2,
+  `build/baselines/cmake-lto-2026-12-13/testmaps-*.emulog.txt`):** both loaded all 39 maps,
+  none timed out. Every map's live total and load peak is +0.09-0.10 MB under LTO, the code's
+  growth and nothing else; the worst moment **30.37 → 30.46 MB** (city3 and strike tie, as they
+  do in both). The per-map FREE moved -0.53 to +0.35 MB with the heap's layout, its lowest
+  0.63 → 0.98 MB (strike); after the pass the arena was 24.79 → 24.34 MB, the top chunk
+  345 → 836 KB. So LTO costs the budget its code size, about 0.1 MB of the 1.5 MB left at the
+  worst moment. The profiling builds' worst moment sits below the debug cycles' 30.41 MB above,
+  their code being smaller.
 
 Reference summaries live in `build/baselines/` (local, untracked): `mapcycle-fbl0` (before
 free-before-load), `mapcycle-fbl1`, `mapcycle-mip0`/`mip1`, `mapcycle-vwep`,

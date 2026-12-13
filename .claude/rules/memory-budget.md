@@ -97,6 +97,11 @@ paths:
   cycle (e.g. `pics/inventory.pcx`, 48 KB).
 - Load-time and debug-only sources build `-Os` (`SIZE_OPT_CXX_SRC` in CMakeLists.txt), which
   saves ~9 KB of `.text` for level data.
+- **The LTO builds' code is 93 KB larger** (2026-12-13: release `.text` 1435 → 1531 KB, data
+  and bss ~2 KB smaller), from inlining across files; the `-Os` files keep their size
+  optimization. That much less heap for a level. No MapCycle has been run on an LTO build
+  yet: run `ps2_testmaps` on `profile_lto` before `release_lto` ships, against the worst
+  moment above.
 
 Reference summaries live in `build/baselines/` (local, untracked): `mapcycle-fbl0` (before
 free-before-load), `mapcycle-fbl1`, `mapcycle-mip0`/`mip1`, `mapcycle-vwep`,

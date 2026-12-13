@@ -482,6 +482,26 @@ paths:
   0.198 → 0.171 µs per particle), EntCull -4.2%, ClScene -1.0%, View -0.5%, the rest within
   ±0.4%. On hardware the gain should be larger: the removed branches were `bc1t` pairs with
   `nop`s in their delay slots, and PCSX2 charges per instruction.
+- **LTO (`-flto=auto`, the `*_lto` presets) is 2.4% less EE work per frame in PCSX2**
+  (2026-12-13, `profile` against `profile_lto` at `edd3d4d`,
+  `build/baselines/cmake-lto-2026-12-13/`). EE work (Frame - VSync - GsWait) mean 4023 → 3926
+  µs, p99 14261 → 13891; per segment base2 -1.74%, waste2 -1.78%, eou1_ -1.83%, ntro -2.98%;
+  demo frames over 17.5 ms 95 → 80. The columns: Server -23%, SndMix -20%, ClScene -7.5% (where
+  the gain comes from is not traced), EntCull -3.1%, EntShadow -2.6%, Cinematic -2.8%; the
+  renderer's hot stages barely move (View -0.3%, EntGeom -0.5%, TexChains 0%) and a few got
+  slower: LmChains +3.2%, LmChain +1.9%, World +0.8%, TurbSurfs +6.7% (2 µs). Same-build re-runs
+  of either ELF matched to the row, so none of this is noise; the demo boundaries matched, and
+  the draw counts to 0.2% (tris, particles: the timing effect above). The price is `.text`: +93
+  KB (+6.3%; release 1435 → 1531 KB), RAM the levels lose
+  ([memory-budget.md](memory-budget.md)). PCSX2 charges per instruction and models no cache, so
+  a console capture (`iso_profile` against `iso_profile_lto`, or the USB/HDD `profile` pair) is
+  what decides whether `release_lto` ships: the larger code could cost I-cache misses that PCSX2
+  can't show.
+- LTO needed two of id's declarations fixed (`infantry_die`, `SP_info_player_intermission`:
+  `-Wlto-type-mismatch`, harmless), and the generated save tables compiled without `-flto`
+  (their placeholder declarations). A Debug + LTO scratch build passed `ps2_testsaves 1`, and
+  `release_lto`, `iso_release_lto` and `iso_profile_lto` booted to a map (the disc ones off
+  their images) with nothing in the log.
 
 ## What a PCSX2 capture can and can't show
 

@@ -16,8 +16,8 @@ The detail lives in four files this one points to. Read the one you need before 
 ## PCSX2 setup and logs
 
 - App: `/Applications/PCSX2.app/Contents/MacOS/PCSX2`, launched as `PCSX2 -batch -elf <elf>`
-  (`make run`). `host:` maps to the ELF's directory, and `make run` symlinks
-  `build/<config>/baseq2` → the repo's `baseq2/`.
+  (the `run` target). `host:` maps to the ELF's directory, and every build tree has a
+  `build/<preset>/baseq2` symlink to the repo's `baseq2/` (made at configure).
 - Development through `host:` needs `[EmuCore] HostFs = true` in
   `~/Library/Application Support/PCSX2/inis/PCSX2.ini`. Disable it to test HDD/USB loading.
   Game stdout needs `[Logging] EnableIOPConsole = true`,
@@ -32,7 +32,7 @@ The detail lives in four files this one points to. Read the one you need before 
   A `ps2_perftest` series closed that way (2026-11-21) left `Mcd001.ps2` 8 KB different from
   its backup, and `Mcd002.ps2` stamped at the same second, so back the card up before such
   runs and restore it after.
-- **A `baseq2/pak0.pkz` (from `make pkz`) is loaded instead of `pak0.pak`.** The log says
+- **A `baseq2/pak0.pkz` (from the `pkz` target) is loaded instead of `pak0.pak`.** The log says
   `Added packfile host:/baseq2/pak0.pkz (3307 files, compressed)`. To test the `.pak` path,
   move the pkz out of `baseq2/`. Don't leave a stale pkz behind after changing the pak.
 - PCSX2 memory card slot 1: `~/Library/Application Support/PCSX2/memcards/Mcd001.ps2`.
@@ -167,7 +167,7 @@ draws), or `ps2_skip_entities 1` to drop every entity model from the draw.
   can't cause it: VIF1 chains only read RAM. A capture from a run that logged it is still valid.
   How to resolve the moving `pc` is in [crash-triage.md](crash-triage.md).
 
-## Host harnesses (runtime logic only; `make` stays the compile check)
+## Host harnesses (runtime logic only; the debug build stays the compile check)
 
 - A backend source runs on the host by `#include`-ing the **.cpp** (so the test can walk
   anonymous-namespace statics) against a `fakeinc/` of stub headers, compiled with clang under

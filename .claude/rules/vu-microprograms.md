@@ -9,17 +9,18 @@ paths:
 
 # VU microprograms and VU0 inline asm
 
-## Pipeline (Makefile rule `build/vu/%.o`)
+## Pipeline (`cmake/Q2Vu.cmake`)
 
-`oxide-vusl --warnings-as-errors --header=build/vu/<name>.vusl.h` → `dvp-as`. oxide-vusl comes
-from the `src/tools/oxide-vcl` submodule, built by cargo into `build/tools/oxide-vcl/`; it
+`oxide-vusl --warnings-as-errors --header=build/<preset>/vu/<name>.vusl.h` → `dvp-as`, run from
+the repository root on `src/...` paths, which the header names. oxide-vusl comes
+from the `src/tools/oxide-vcl` submodule, built by cargo into `build/tools/oxide-vcl/` and copied into each tree when it differs; it
 compiles VUSL to VCL and hands that to oxide-vcl in oxide mode with every optimization. Its
 docs, there: `docs/VUSL.md` (the language, the cost of each construct, the header) and
-`docs/VUSL_COMPILER.md`. The output is config-independent and lives in `build/vu/`: the `.vsm`
-and `.o`, and the header. There are two programs, `textured_triangles.vusl` and
+`docs/VUSL_COMPILER.md`. The output is config-independent, but each tree makes its own, in
+`build/<preset>/vu/`: the `.vsm` and `.o`, and the header. There are two programs, `textured_triangles.vusl` and
 `particles.vusl`, which share `frame.vush`.
 
-- **Check `make`'s exit status.** oxide-vusl writes all its files or none, but a failed VU
+- **Check the build's exit status.** oxide-vusl writes all its files or none, but a failed VU
   build leaves the previous `.vsm`/`.o` in place. If a VU change seems not to take effect,
   compare the `.vsm` mtime with the `.vusl`.
 - **The header is the binding.** vu1.h includes `<name>.vusl.h` and takes the programs' VU

@@ -45,17 +45,23 @@ def repo_root():
     return os.path.abspath(os.path.join(here, *[".."] * depth))
 
 
+# The CMake presets (CMakePresets.json), each built into build/<preset>/.
+CONFIGS = ("debug", "release", "profile", "profile_lto", "release_lto",
+           "iso_debug", "iso_release", "iso_release_lto", "iso_profile", "iso_profile_lto")
+
+
 def find_default_elf():
     """The unstripped ELF to resolve against, plus any other candidates found.
 
-    Prefers debug, because that is the config `make run` launches. Deliberately
-    NOT the most recently built one: rebuilding the other config does not change
+    Prefers debug, because that is the config F5 launches by default, then the other
+    presets in CMakePresets.json's order. Deliberately NOT the most recently built
+    one: rebuilding another config does not change
     which ELF a dump came from, and picking by timestamp silently resolves the
     addresses against the wrong layout - plausible names, all of them wrong.
     """
     candidates = []
     for root in (os.getcwd(), repo_root()):
-        for config in ("debug", "release"):
+        for config in CONFIGS:
             path = os.path.join(root, "build", config, "quake2_unstripped.elf")
             if os.path.isfile(path):
                 candidates.append(os.path.realpath(path))

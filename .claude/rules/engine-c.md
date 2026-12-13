@@ -24,7 +24,8 @@ paths:
   only), `IN_*` (plus the four `IN_Rumble*` hooks in cl_fx.c, cl_parse.c, cl_ents.c and
   cl_scrn.c), `SNDDMA_*`, `CDAudio_*`, `Sys_Save*` (`q_common.h`; where the engine calls them,
   in sv_ccmds.c and menu.c, is listed in [save-games.md](save-games.md)).
-- A changed `.c` here needs only `make`. There is no separate engine build.
+- A changed `.c` here needs only the usual build (`cmake --workflow --preset debug`). There is no
+  separate engine build.
 
 ## Known engine quirks and bugs
 
@@ -121,8 +122,8 @@ paths:
   chunk the loader hasn't landed, not a refill.
 - The load trace (`PS2_LOAD_TRACE`, `ps2/debug/load_trace.h`) covers the path from
   `SCR_FinishCinematic` to the first `R_EndFrame` after registration. `PS2_QUAKE_LOAD_TRACE`
-  ships as 0. To debug a load, pass `-DPS2_QUAKE_LOAD_TRACE=1` in `CONFIG_DEFS` (clear
-  `build/<config>/src` first), or set it in the header and back to 0 before committing.
+  ships as 0. To debug a load, configure a tree with
+  `-DQ2_EXTRA_DEFINES=PS2_QUAKE_LOAD_TRACE=1` (see AGENTS.md), or set it in the header and back to 0 before committing.
 
 ## Save game duty
 

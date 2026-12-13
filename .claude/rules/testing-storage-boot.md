@@ -120,9 +120,10 @@ card) are there; the driver traps are in [ps2-platform.md](ps2-platform.md).
   verified on emulated USB (uLaunchELF, `mass:quake2_debug.elf`): a full 1349-line
   `quake2.log` from boot to quit, and no logging warning in emulog.
 
-## Disc builds (`make iso`, `make iso_dbg`)
+## Disc builds (the `iso_*` presets)
 
-- **In PCSX2:** `make iso_dbg run` builds the disc build, makes `build/iso_debug/quake2.iso` from
+- **In PCSX2:** `cmake --build build/iso_debug --target run` (configure with
+  `cmake --preset iso_debug` first) builds the disc build, makes `build/iso_debug/quake2.iso` from
   `baseq2/` and boots it (`PCSX2 -batch -- <iso>`, plus `-fastboot` for a script). PCSX2 points
   `host:` at the image's directory, so `quake2.log` lands beside the image and the debug files
   under its `baseq2` link. **A disc build saves and reads config.cfg on the card** (`Mcd001.ps2`):
@@ -188,7 +189,7 @@ probe: the launcher's addresses are the game's once it runs.
   startup after HDD boot. `SyncGameDataDevice()` tests cover no-op before boot/host/USB/
   failed HDD, selected-mount sync and raw errors, and clearing stale state on another
   detection. This verifies selection logic, not the real drivers or DMA;
-  `make` and `make release` remain the target compile/link checks.
+  the `debug` and `release` presets remain the target compile/link checks.
 - **HDD log sync runtime harness:** include `debug/log_file.cpp` with fake SDK headers,
   real host-backed open/seek/write/close wrappers and a mocked `SyncGameDataDevice()`.
   A host `close()` returns 0, unlike iomanX's slot number, so make the wrapper return a

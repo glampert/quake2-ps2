@@ -8,7 +8,7 @@ paths:
 
 The README's "Sound" section covers `AudsrvDevice` and `MixRing`. The decisions and
 measurements behind CD music (`cd_audio.cpp`, `music_stream.*`, `spu_adpcm.h`,
-`tools/host/musenc.cpp`, `make music`):
+`tools/host/musenc.cpp`, the `music` target):
 
 - **Format (the user's choice):** SPU2 ADPCM, 22050 Hz stereo (= `dma.speed`, so no
   resampling), 2048-byte chunk interleave so the files stay SPU2-voice-streamable later, and a
@@ -133,8 +133,8 @@ measurements behind CD music (`cd_audio.cpp`, `music_stream.*`, `spu_adpcm.h`,
   up to 256 (`kUnityGain`), so the product stays under 2^29. The Quake port's host harness
   checked the same code (UBSan with `-fsanitize=integer`, 180 cases across the ring's wrap):
   within the gain's 1/16384, monotonic, ending 1/8192 from silence.
-- **WAV fallback (the user's request, for whoever skips `make music`):** per search directory,
-  `trackNN.adp`, then `trackNN.wav`, then `Track%02d.wav` (as `make music` accepts; FAT and
+- **WAV fallback (the user's request, for whoever skips the `music` target):** per search directory,
+  `trackNN.adp`, then `trackNN.wav`, then `Track%02d.wav` (as the `music` target accepts; FAT and
   macOS hosts ignore case anyway). The format comes from the header (`"Q2MU"` or RIFF/WAVE),
   not the extension. Only a *missing* file falls through: one that is malformed or can't get
   its buffers (`OpenResult::Unusable`) is reported once and leaves the track silent. WAV is

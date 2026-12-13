@@ -26,8 +26,8 @@ every backend cvar. Add new ones there, with their debug/release defaults and fl
 - Updating it: `cd ~/ps2dev/src/ps2dev && PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH" ./build-all.sh`
   (`./build-all.sh 3 4 5` reruns only those steps: 1 toolchain, 2 ps2sdk, 3 ports,
   4 ps2-packer, 5 ps2client). ps2sdk-ports needs Homebrew's `pkgconf`, and its install runs
-  `sed -i` on symlinked `.pc` files, which BSD sed refuses. Then `make clean`: make tracks
-  neither the SDK's libraries nor its headers. `build-all.sh` builds ps2sdk's master; to match
+  `sed -i` on symlinked `.pc` files, which BSD sed refuses. Then rebuild from empty trees
+  (`rm -rf build/<preset>`): CMake sees a changed SDK header but not a changed library. `build-all.sh` builds ps2sdk's master; to match
   CI's pin, run the step with its commit instead, from `build/`:
   `../scripts/002-ps2sdk.sh <sha>`. Last rebuilt 2026-10-19 (toolchain, newlib `8881dc4`)
   and 2026-11-04 (ps2sdk `d41ea62`, CI's pin).
@@ -37,34 +37,47 @@ every backend cvar. Add new ones there, with their debug/release defaults and fl
 
 ## Build and verify
 
-- **`make` is the compile check.** It is fast, uses the real flags (the full GCC-only warning
-  set, `-Werror`) and links the ELF. Don't build host-side stub harnesses just to see whether
-  something compiles. ps2sdk headers shadow host libc++ ones, and the GCC-only warnings
-  (`-Wlogical-op`, `-Wduplicated-*`) would be missed.
-- **Check `make`'s exit status. Grepping its output for `error:` is not enough.** Not every
+- CMake presets, Ninja. Each preset is a tree under `build/<preset>/`:
+  `cmake --workflow --preset <preset>` configures (a no-op once done) and builds,
+  `cmake --build build/<preset> [--target <t>]` builds a configured tree. Files: `CMakeLists.txt`
+  (sources, targets), `CMakePresets.json`, `cmake/Q2Config.cmake` (every config's flags),
+  `cmake/toolchains/ps2-ee.cmake`, `cmake/Q2{Vu,Irx,HostTools}.cmake`.
+- **`cmake --workflow --preset debug` is the compile check.** It is fast, uses the real flags
+  (the full GCC-only warning set, `-Werror`) and links the ELF. Don't build host-side stub
+  harnesses just to see whether something compiles. ps2sdk headers shadow host libc++ ones, and
+  the GCC-only warnings (`-Wlogical-op`, `-Wduplicated-*`) would be missed.
+- **Check the build's exit status. Grepping its output for `error:` is not enough.** Not every
   tool's failure says `error:`, and a failed VU build leaves the previous run's `.vsm` and `.o`
-  in `build/vu/`, so what is there may not be what the sources say.
-- `make` = debug (`-O2`, asserts on) → `build/debug/quake2.elf`. `make release` = `-O3`, no
-  asserts, no debug-only code → `build/release/`. `make run` / `make release run` launch PCSX2.
-  The symbols are in `quake2_unstripped.elf` next to each stripped ELF.
-- `make iso` / `make iso_dbg` are the disc builds (`PS2_QUAKE_ISO=1`, `build/iso_release/`,
-  `build/iso_debug/`): data off a CD/DVD image for Open PS2 Loader or PCSX2, saves to the card
-  only. They also make `quake2.iso` from `baseq2/` with `make_iso.py`; `make BUILD=iso_debug`
-  builds the ELF alone. Code that differs tests `#if PS2_QUAKE_ISO`.
-- The host tools (`src/tools/host`) are a CMake project, which `make` configures into
-  `build/tools/cmake/` and builds on every run. CMake tracks their dependencies, so the
-  Makefile doesn't.
-- CI: `.github/workflows/ps2.yml` runs `make` and `make release` on Linux, in the ps2dev
-  `ps2sdk` image pinned by digest, for every change but docs. It keeps no ELF, since releases
-  are packaged from local builds. `tools.yml` builds the host tools alone, with GCC, Apple
-  clang and MSVC. See [.claude/rules/ci.md](.claude/rules/ci.md).
+  in `build/<preset>/vu/`, so what is there may not be what the sources say.
+- The configs (README, "Build configurations"): `debug` (`-O2`, asserts, debug tools,
+  profiler), `release` (`-O3`, none of them: what ships), `profile` (release plus
+  `PS2_QUAKE_PROFILE`: the profiler, the frame log, `ps2_perftest`; what captures run),
+  `profile_lto` and `release_lto` (the same with `-flto`). The symbols are in
+  `quake2_unstripped.elf` next to each stripped ELF. `--target run` launches PCSX2.
+- The disc builds are `iso_debug`, `iso_release`, `iso_release_lto`, `iso_profile` and
+  `iso_profile_lto` (`PS2_QUAKE_ISO=1`): data off a CD/DVD image for Open PS2 Loader or PCSX2,
+  saves to the card only. Their `<preset>-image` presets (and `run`) also make `quake2.iso` from
+  `baseq2/` with `make_iso.py`; the plain preset builds the ELF alone. Code that differs tests
+  `#if PS2_QUAKE_ISO`.
+- The host tools (`src/tools/host`) are a CMake project of their own (host compiler), which the
+  build configures into `build/tools/host/` and builds on every run (an ExternalProject). They
+  and oxide-vusl live once in `build/tools/`, shared by every tree; a tree's `clean` target
+  leaves them alone.
+- CI: `.github/workflows/ps2.yml` builds all ten presets on Linux, in the ps2dev `ps2sdk` image
+  pinned by digest, for every change but docs. It keeps no ELF, since releases are packaged
+  from local builds. `tools.yml` builds the host tools alone, with GCC, Apple clang and MSVC.
+  See [.claude/rules/ci.md](.claude/rules/ci.md).
 - `PS2_QUAKE_DEBUG`, `PS2_QUAKE_ASSERTS` and `PS2_QUAKE_PROFILE` are always defined to 0 or 1.
   Test them with `#if`, never `#ifdef` (`-Wundef` is on).
-- make does not track flag changes. After editing `CONFIG_DEFS` or other flags,
-  `rm -rf build/<config>/src`.
-- Source lists in the Makefile are explicit. Add a new `.cpp` to `PS2_CXX_SRC`, and to
+- CMake rebuilds what a changed flag, CMake file or cache variable affects; no clean is needed.
+  For an experimental define, configure a tree of its own:
+  `cmake --preset debug -B build/<name> -DQ2_EXTRA_DEFINES=PS2_QUAKE_IO_LOG=1`.
+- Source lists in `CMakeLists.txt` are explicit. Add a new `.cpp` to `PS2_CXX_SRC`, and to
   `SIZE_OPT_CXX_SRC` (built `-Os`) if it is load-time or debug-only rather than per-frame.
-  Run `make compiledb` after adding or removing files.
+  Build the `compiledb` target after adding or removing files.
+- Debug, release, iso_debug and iso_release built byte-identical ELFs to the old Makefile's
+  when CMake replaced it (2026-12-13). Keeping the flags as ordered option lists, not
+  `CMAKE_<LANG>_FLAGS`, is what keeps CMake's defaults out of them.
 - Tests and runtime checks run in PCSX2 or in host harnesses: see
   [.claude/rules/testing-pcsx2.md](.claude/rules/testing-pcsx2.md).
 

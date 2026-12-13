@@ -95,8 +95,8 @@ paths:
   on. Release builds without the profiler have none of it.
 - `pics/*` are never freed. A stray key press that opens a menu shows up as extra Tex in a
   cycle (e.g. `pics/inventory.pcx`, 48 KB).
-- Load-time and debug-only sources build `-Os` (`SIZE_OPT_CXX_SRC`), which saves ~9 KB of
-  `.text` for level data.
+- Load-time and debug-only sources build `-Os` (`SIZE_OPT_CXX_SRC` in CMakeLists.txt), which
+  saves ~9 KB of `.text` for level data.
 
 Reference summaries live in `build/baselines/` (local, untracked): `mapcycle-fbl0` (before
 free-before-load), `mapcycle-fbl1`, `mapcycle-mip0`/`mip1`, `mapcycle-vwep`,

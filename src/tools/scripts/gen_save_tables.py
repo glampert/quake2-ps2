@@ -152,8 +152,8 @@ def main():
 
     text = "\n".join(lines)
 
-    # Unchanged (an edit inside a game function): only bring the timestamp forward, so make
-    # sees the tables as up to date with the objects instead of running this every time.
+    # Unchanged (an edit inside a game function): only bring the timestamp forward, so the
+    # build sees the tables as up to date with the objects instead of running this every time.
     if os.path.exists(args.output):
         with open(args.output, "r") as f:
             if f.read() == text:

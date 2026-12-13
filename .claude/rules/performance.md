@@ -283,7 +283,7 @@ paths:
   plays two refills, and the demo switch adds demo2's first fill. One costs 135-630 ms,
   because it waits out a pending music read (`audio.md`). Server holds the time, one row
   before the slow Frame (see `frame_budget.py`). Only demo playback streams like this.
-  **Gone since 2026-11-01:** `make pkz` stores the demos, so they stream through the loader's
+  **Gone since 2026-11-01:** `the `pkz` target stores the demos, so they stream through the loader's
   read-ahead ring (64 KB for a demo) like the cinematics; from the HDD the two 80 ms refill
   frames (base2 1722, waste2 4921) went with them (the 2026-11-01 bullet above).
 
@@ -411,9 +411,9 @@ paths:
     more reads would come from the drive's read-ahead; on USB, small neighbours would share
     commands and BDM's 4 KB read cache (`bd_cache.c`). Also cluster-aligned 32 KB reads in the
     pkz reader (one whole-cluster command each), and the WAV delta filter (fewer bytes).
-- **Console A/B recipe.** Use a release build with the log on:
-  `rm -rf build/release/src && make release CONFIG_DEFS='-DPS2_QUAKE_DEBUG=0 -DPS2_QUAKE_ASSERTS=0 -DPS2_QUAKE_PROFILE=0 -DNDEBUG -DPS2_QUAKE_IO_LOG=1'`,
-  then the same `rm -rf` and a plain `make release` afterwards.
+- **Console A/B recipe.** Use a release build with the log on, in a tree of its own:
+  `cmake --preset release -B build/release_iolog -DQ2_EXTRA_DEFINES=PS2_QUAKE_IO_LOG=1`, then
+  `cmake --build build/release_iolog`.
   - Build one USB image with `make_usb_image.py` and one with `--uncompressed-paks`.
   - Start each load from the menu (New Game) or by a level change. A `map` typed at the
     console, or a load from a disconnected client, raises no loading plaque and isn't logged.
@@ -472,7 +472,7 @@ paths:
   implied: GCC 15.2 emits a bare `sqrt.s` for `sqrtf`/`std::sqrt`, `abs.s` for `fabsf`,
   `min.s` for `fminf` and `rsqrt.s` for `1.0f / sqrtf(x)`, with or without the flag. (The
   header of `math_c.h` says otherwise; it predates this check.)
-- **`-fno-signed-zeros` is the FP flag that pays** (in the Makefile's `EE_FPFLAGS` since
+- **`-fno-signed-zeros` is the FP flag that pays** (in the build's FP flags, now `Q2_FPFLAGS`, since
   2026-11-21, with `-fno-math-errno -fno-trapping-math`). It turns every float clamp written
   as compare-and-select into branchless `min.s`/`max.s`, and folds `x + 0.0f`. Release: 140
   functions changed, -1065 instructions, -4.2 KB of text; that flag alone accounted for
@@ -574,10 +574,10 @@ the guard band to 0.25 through a test cvar (since removed), so the PCSX2 compari
 - **Capturing on a console:** since 2026-12-13 every profiling build writes the frame log to
   `baseq2/frame_log.qflg` on the drive it runs from (before, it went to stdout and only a
   `PS2_QUAKE_FRAME_LOG_FILE=1` build appended 64-frame dumps to `frame_log.txt`, on the main
-  thread). A profiling release for a console capture:
-  `rm -rf build/release/src && make release CONFIG_DEFS='-DPS2_QUAKE_DEBUG=0 -DPS2_QUAKE_ASSERTS=0 -DPS2_QUAKE_PROFILE=1 -DNDEBUG'`,
-  then the same `rm -rf` and a plain `make release` afterwards. Adding `-DPS2_QUAKE_IO_LOG=1`
-  gives the same run an `io_log.txt` of every plaque-covered load (per-file read speeds, which
+  thread). A console capture runs the `profile` preset (release plus `PS2_QUAKE_PROFILE`), or
+  `iso_profile` from a disc; "the profiling release" in older notes is that build, made then by
+  hand with `CONFIG_DEFS`. A tree with `-DQ2_EXTRA_DEFINES=PS2_QUAKE_IO_LOG=1` (`cmake --preset
+  profile -B build/profile_iolog ...`) gives the same run an `io_log.txt` of every plaque-covered load (per-file read speeds, which
   calibrate the USB command-cost model above); its one write per load lands in the first frame
   after the plaque, so expect a spike in each demo's first row. Keep `ps2_logfile` off for a
   capture, since every console print through it is a ~23 ms USB write. The perf test allows
@@ -599,7 +599,8 @@ close the others came, and loses meaning once the ring has run dry. The run's cl
 gap (gs.h `PresentClock::worstWriteTicks`); it has to stay well inside the ~1500 µs blanking
 interval, and read 1 µs in PCSX2.
 
-1. Back up `baseq2/config.cfg` and set `ps2_perftest "1"` in it. `make run`.
+1. Back up `baseq2/config.cfg` and set `ps2_perftest "1"` in it.
+   `cmake --build build/debug --target run` (or `build/profile`).
 2. Wait for `PerfRun: complete` in emulog (the quit follows), then move
    `baseq2/frame_log.qflg` to `build/baselines/<tag>.qflg`: the next capture truncates it. Keep
    `emulog.txt` beside it as `<tag>.emulog.txt` if the run's console lines matter.
@@ -633,15 +634,17 @@ interval, and read 1 µs in PCSX2.
   start, the new one none): the timing shift reordering the texture heap, not traced further.
 - If the notes show `pics/m_main_*.pcx` or `pause.pcx` mid-demo, a stray host key reached
   PCSX2's USB keyboard and opened the menu. Re-run with focus away from PCSX2.
-- **Profiling a release build:** set `-DPS2_QUAKE_PROFILE=1` in the release `CONFIG_DEFS`,
-  `rm -rf build/release/src`, `make release run` with `ps2_perftest 1`. Revert and rebuild
-  clean afterwards.
+- **Profiling a release build:** the `profile` preset is one (`profile_lto` with LTO):
+  `cmake --workflow --preset profile`, then `cmake --build build/profile --target run` with
+  `ps2_perftest 1`.
 - `build/baselines/` is untracked and local, holding captures, summaries and config backups.
 
 ## Codegen A/B across the backend (no tree edits)
 
-- Baseline: `make release`, then snapshot `build/release/src/ps2/**/*.o` to the scratchpad.
-- Take the exact compile line from `make -n <obj>` (or `make -n -W <file>`).
+- Baseline: `cmake --workflow --preset release`, then snapshot
+  `build/release/CMakeFiles/q2_cxx.dir/src/ps2/**/*.obj` to the scratchpad.
+- Take the exact compile line from `build/release/compile_commands.json`, or
+  `ninja -C build/release -t commands <object>`.
   `SIZE_OPT_CXX_SRC` objects get **`-Os` per object**, and an ad-hoc `-O3` shows dozens of
   spurious diffs. Always build a **control** set with unmodified headers first and require
   zero diffs against the baseline.

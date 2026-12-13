@@ -14,7 +14,7 @@
  *        stick means the loader fell more than the ring behind: 512 KB covers a 0.5 s stall during
  *        ntro's 700 KB/s peak, which is the worst the data has. A demo's ring is 64 KB: it reads
  *        ~2 KB/s, and opens before its level's renderer load, where 512 KB would raise the peak.
- *        `make pkz` stores the demos (pakzip --store-ext .dm2) so that pak0.pkz's are eligible.
+ *        The `pkz` build target stores the demos (pakzip --store-ext .dm2) so that pak0.pkz's are eligible.
  * 
  *        NOTE: Shared header between C and C++.
  *

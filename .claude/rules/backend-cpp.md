@@ -9,19 +9,19 @@ paths:
 ## Language and structure
 
 - `-std=gnu++20 -fno-exceptions -fno-rtti -fno-threadsafe-statics -fno-strict-aliasing`, with
-  the `-Werror` set in the Makefile's `EE_CXX_WARNFLAGS`. ps2sdk and miniz headers are
+  the `-Werror` set in `Q2_CXX_WARNFLAGS` (`cmake/Q2Config.cmake`). ps2sdk and miniz headers are
   `-isystem`, so only our code is held to it. id's C is exempt. Don't apply any of this to it.
 - The host tools (`src/tools/host`) are held to the same set, minus `-Wdouble-promotion` and
-  plus `-Wpedantic`, by their CMakeLists.txt, and MSVC to `/W4`, all as errors. `make tools`
-  only checks Apple clang. CI checks GCC on glibc and MSVC (`.github/workflows/tools.yml`),
-  and the image's GCC on musl too, since `ps2.yml` runs `make` (see [ci.md](ci.md)).
+  plus `-Wpedantic`, by their CMakeLists.txt, and MSVC to `/W4`, all as errors. The local
+  build only checks Apple clang. CI checks GCC on glibc and MSVC (`.github/workflows/tools.yml`),
+  and the image's GCC on musl too, since `ps2.yml` builds them with every preset (see [ci.md](ci.md)).
   For GCC-only warnings before pushing, the EE compiler in its LP64 ABI stands in for a host
   GCC: `mips64r5900el-ps2-elf-g++ -mabi=64 -std=gnu++20 -O3 <flags> -c -o /dev/null x.cpp`.
   Without `-mabi=64` it is a 32-bit target, where `uint32_t` is `long` and `size_t` is 32 bits,
   and its format and overflow findings don't apply to a host.
 - Ubuntu's GCC turns on `_FORTIFY_SOURCE` by default, and glibc then declares `fread`, `fgets`
   and the `scanf` family `warn_unused_result`. Neither macOS's libc nor newlib does, so an
-  unchecked `fread` passes `make tools` and fails Linux CI (unpak, 2026-10-18). To check locally,
+  unchecked `fread` passes the local build and fails Linux CI (unpak, 2026-10-18). To check locally,
   redeclare them with `__attribute__((warn_unused_result))` in a header passed by `-include`.
 - Reach the engine through `ps2/common.h`, not by including engine headers directly.
 - Seam functions keep their Quake names, because they are `extern "C"` symbols the C engine

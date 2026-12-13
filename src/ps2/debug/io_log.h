@@ -6,12 +6,12 @@
  *        NOTE: Shared header between C and C++.
  *
  *        PS2_QUAKE_IO_LOG is 0 in the repository, and every hook then compiles to nothing. For a
- *        local test build pass -DPS2_QUAKE_IO_LOG=1 in CONFIG_DEFS, after clearing the objects
- *        (make doesn't track flags):
+ *        local test build, configure a tree of its own beside the preset's with the define added:
  *
- *          rm -rf build/debug/src && make CONFIG_DEFS='-DPS2_QUAKE_DEBUG=1 -DPS2_QUAKE_ASSERTS=1 -DPS2_QUAKE_PROFILE=1 -DPS2_QUAKE_IO_LOG=1'
+ *          cmake --preset debug -B build/debug_iolog -DQ2_EXTRA_DEFINES=PS2_QUAKE_IO_LOG=1
+ *          cmake --build build/debug_iolog
  *
- *        and the same rm -rf and a plain make afterwards.
+ *        (any preset works the same way, e.g. profile for a console capture).
  *
  *        A load is the loading plaque's lifetime (PS2_LoadingScreenBegin to End). Every file it
  *        reads gets a line, and the load a summary:

@@ -2,8 +2,11 @@
 # PS2 backend cvars
 
 Every cvar registered by the PS2 backend under [src/ps2/](src/ps2/), with its default in the
-debug (`make`) and release (`make release`) builds. See the [README](README.md) for the
-bigger picture.
+debug and release builds (the `debug` and `release` presets). The `profile` builds take the
+release defaults (those follow `PS2_QUAKE_DEBUG`), and register the cvars behind
+`PS2_QUAKE_PROFILE` too, the profiler's and the frame log's, with the debug column's defaults.
+The LTO and disc variants take their config's. See the [README](README.md) for the bigger
+picture.
 
 - **Arch.** marks `CVAR_ARCHIVE` cvars: they are written to `config.cfg` and read back on
   the next boot, so the value in your config, not the default, is what a run starts with.

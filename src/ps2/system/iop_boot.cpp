@@ -64,9 +64,10 @@
 #include "ps2/fs/cdvd_device.h"
 #endif // PS2_QUAKE_ISO
 
-// IRX module images embedded by the Makefile's bin2c rule (IRX_FILES). A disc build carries only
-// the sound driver's: its data comes off the disc through the IOP's own CD drivers, and it has no
-// USB keyboard, whose usbd would collide with the one OPL runs to read a disc image off USB.
+// IRX module images embedded by the build's bin2c step (IRX_MODULES in CMakeLists.txt). A disc
+// build carries only the sound driver's: its data comes off the disc through the IOP's own CD
+// drivers, and it has no USB keyboard, whose usbd would collide with the one OPL runs to read a
+// disc image off USB.
 extern "C" {
 #if !PS2_QUAKE_ISO
 extern unsigned char iomanX_irx[];

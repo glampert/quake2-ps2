@@ -90,6 +90,7 @@ static const char * const s_memTagNames[kMemTagCount] = {
     "Pack",
     "Aio",
     "HiRes",
+    "Debug",
 };
 
 static inline size_t MemTagToIndex(const MemTag tag)

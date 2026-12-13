@@ -1,33 +1,160 @@
 {
   "version": "2.0.0",
-  // Toolchain env (PS2DEV/PS2SDK/GSKIT/PATH) is defined once in ~/.zshenv, which
-  // every zsh invocation sources -- including the non-interactive shell VSCode
-  // uses to run these tasks. So there's nothing to declare here; it's inherited.
+  // Toolchain env (PS2DEV/PS2SDK/PATH) is defined once in ~/.zshenv, which every zsh invocation
+  // sources, including the non-interactive shell VSCode uses to run these tasks. So there's
+  // nothing to declare here; it's inherited.
+  //
+  // Each build task runs a CMake workflow preset (CMakePresets.json): configure + build, both
+  // no-ops when nothing changed. Output: build/<preset>/quake2.elf, host tools in build/tools/.
   "tasks": [
     {
-      "label": "build",
+      "label": "Build: debug",
       "type": "shell",
-      "command": "make",
+      "command": "cmake --workflow --preset debug",
       "group": { "kind": "build", "isDefault": true },
-      "problemMatcher": "$gcc",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
       "presentation": { "reveal": "always", "panel": "shared", "clear": true },
-      "detail": "Compile quake2.elf (Shift+Cmd+B)"
+      "detail": "Configure + build build/debug/quake2.elf and the host tools (Shift+Cmd+B)"
     },
     {
-      "label": "run",
+      "label": "Build: release",
       "type": "shell",
-      "command": "make run",
+      "command": "cmake --workflow --preset release",
       "group": "build",
-      "problemMatcher": "$gcc",
-      "presentation": { "reveal": "always", "panel": "shared" },
-      "detail": "Build then launch quake2.elf in PCSX2 (F5)"
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Configure + build build/release/quake2.elf"
     },
     {
-      "label": "clean",
+      "label": "Build: profile",
       "type": "shell",
-      "command": "make clean",
+      "command": "cmake --workflow --preset profile",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Configure + build build/profile/quake2.elf"
+    },
+    {
+      "label": "Build: profile_lto",
+      "type": "shell",
+      "command": "cmake --workflow --preset profile_lto",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Configure + build build/profile_lto/quake2.elf"
+    },
+    {
+      "label": "Build: release_lto",
+      "type": "shell",
+      "command": "cmake --workflow --preset release_lto",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Configure + build build/release_lto/quake2.elf"
+    },
+    {
+      "label": "Build: iso_debug",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_debug",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Configure + build build/iso_debug/quake2.elf"
+    },
+    {
+      "label": "Build: iso_release",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_release",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Configure + build build/iso_release/quake2.elf"
+    },
+    {
+      "label": "Build: iso_release_lto",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_release_lto",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Configure + build build/iso_release_lto/quake2.elf"
+    },
+    {
+      "label": "Build: iso_profile",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_profile",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Configure + build build/iso_profile/quake2.elf"
+    },
+    {
+      "label": "Build: iso_profile_lto",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_profile_lto",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Configure + build build/iso_profile_lto/quake2.elf"
+    },
+    {
+      "label": "Image: iso_debug",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_debug-image",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Build iso_debug and its disc image, build/iso_debug/quake2.iso, from baseq2/"
+    },
+    {
+      "label": "Image: iso_release",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_release-image",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Build iso_release and its disc image, build/iso_release/quake2.iso, from baseq2/"
+    },
+    {
+      "label": "Image: iso_release_lto",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_release_lto-image",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Build iso_release_lto and its disc image, build/iso_release_lto/quake2.iso, from baseq2/"
+    },
+    {
+      "label": "Image: iso_profile",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_profile-image",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Build iso_profile and its disc image, build/iso_profile/quake2.iso, from baseq2/"
+    },
+    {
+      "label": "Image: iso_profile_lto",
+      "type": "shell",
+      "command": "cmake --workflow --preset iso_profile_lto-image",
+      "group": "build",
+      "problemMatcher": { "base": "$gcc", "fileLocation": ["autoDetect", "${workspaceFolder}"] },
+      "presentation": { "reveal": "always", "panel": "shared", "clear": true },
+      "detail": "Build iso_profile_lto and its disc image, build/iso_profile_lto/quake2.iso, from baseq2/"
+    },
+    {
+      "label": "compile_commands.json",
+      "type": "shell",
+      "command": "python3 src/tools/scripts/gen_compile_commands.py",
       "problemMatcher": [],
-      "detail": "Remove build artifacts"
+      "detail": "Merge the debug and iso_debug compile databases into the root one, for IntelliSense"
+    },
+    {
+      "label": "Clean",
+      "type": "shell",
+      "command": "for d in build/*/; do [ -f \"$d/CMakeCache.txt\" ] && rm -rf \"$d\"; done; rm -rf build/tools",
+      "problemMatcher": [],
+      "detail": "Remove every config's build tree and the host tools (keeps build/baselines)"
     }
   ]
 }

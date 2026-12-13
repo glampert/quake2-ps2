@@ -9,20 +9,21 @@ paths:
 
 # VU microprograms and VU0 inline asm
 
-## Pipeline (Makefile rule `$(VU_DIR)/%.o`)
+## Pipeline (`cmake/Q2Vu.cmake`)
 
-`oxide-vusl --warnings-as-errors -DPS2_QUAKE_GPU_SAMPLER=<0|1> --header=<dir>/<name>.vusl.h` →
-`dvp-as`. oxide-vusl comes from the `src/tools/oxide-vcl` submodule, built by cargo into
-`build/tools/oxide-vcl/`; it compiles VUSL to VCL and hands that to oxide-vcl in oxide mode with
-every optimization. Its docs, there: `docs/VUSL.md` (the language, the cost of each construct,
-the header) and `docs/VUSL_COMPILER.md`. The output depends on one setting only, the GPU
-sampler's (cmd_buffer.h), which adds the triangle program's counters: `build/vu/` holds the
-programs without them (a plain release), `build/vu_sampler/` with them (debug and profiling
-builds), each the `.vsm`, the `.o` and the header. The sampler-off output is byte-identical to the
-programs before the counters existed (checked 2026-11-28). There are two programs,
-`textured_triangles.vusl` and `particles.vusl`, which share `frame.vush`.
+`oxide-vusl --warnings-as-errors -DPS2_QUAKE_GPU_SAMPLER=<0|1>
+--header=build/<preset>/vu/<name>.vusl.h` → `dvp-as`, run from the repository root on `src/...`
+paths, which the header names. oxide-vusl comes from the `src/tools/oxide-vcl` submodule, built by
+cargo into `build/tools/oxide-vcl/` and copied into each tree when it differs; it compiles VUSL to
+VCL and hands that to oxide-vcl in oxide mode with every optimization. Its docs, there:
+`docs/VUSL.md` (the language, the cost of each construct, the header) and `docs/VUSL_COMPILER.md`.
+The output depends on one setting only, the GPU sampler's (cmd_buffer.h, `Q2_GPU_SAMPLER`), which
+adds the triangle program's counters: on in debug and profiling builds, off in a release. Each
+tree makes its own, in `build/<preset>/vu/`: the `.vsm`, the `.o` and the header. The sampler-off
+output is byte-identical to the programs before the counters existed (checked 2026-11-28). There
+are two programs, `textured_triangles.vusl` and `particles.vusl`, which share `frame.vush`.
 
-- **Check `make`'s exit status.** oxide-vusl writes all its files or none, but a failed VU
+- **Check the build's exit status.** oxide-vusl writes all its files or none, but a failed VU
   build leaves the previous `.vsm`/`.o` in place. If a VU change seems not to take effect,
   compare the `.vsm` mtime with the `.vusl`.
 - **The header is the binding.** vu1.h includes `<name>.vusl.h` and takes the programs' VU
@@ -164,8 +165,8 @@ failed in a row on one bug, and two probes settled it:
   what's behind it.
 - **Byte dump:** store the value to a scratch qword nothing else writes (956, the clip
   scratch's spare qword, as a `layout(address = 956) inout` parameter; in a GPU sampler build
-  that is the counts' qword, so build the probe with `-DPS2_QUAKE_GPU_SAMPLER=0` in
-  `CONFIG_DEFS` or expect the counts to be garbage), then print it from the
+  that is the counts' qword, so build the probe in a tree configured with
+  `-DQ2_GPU_SAMPLER=OFF` or expect the counts to be garbage), then print it from the
   EE with `ps2::debug::DumpVu1DataMemory(what, addrQw, count)` (`debug/pipeline_dump.h`, debug
   only), gated to every N frames. A probe in a function lands in *every* call, since each is
   inlined, so check the shape of the data before trusting a sample.

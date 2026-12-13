@@ -9,8 +9,8 @@ paths:
 
 # Host harnesses: recipes per subsystem
 
-Companion to [testing-pcsx2.md](testing-pcsx2.md). These check runtime logic only; `make`
-stays the compile check (ps2sdk headers shadow host libc++ ones, and the GCC-only warnings
+Companion to [testing-pcsx2.md](testing-pcsx2.md). These check runtime logic only; the debug
+preset's build stays the compile check (ps2sdk headers shadow host libc++ ones, and the GCC-only warnings
 would be missed). The boot, log-file and disc device harnesses are in
 [testing-storage-boot.md](testing-storage-boot.md).
 

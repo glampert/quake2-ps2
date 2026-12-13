@@ -2,8 +2,8 @@
 """Break one frame-log capture down against the 60 fps budget.
 
 Where compare_flog.py tells two captures apart, this reads one and answers which
-frames miss vsync and what they were doing. Takes a raw PCSX2 emulog or a .flog
-written by summarize_flog.py --rows.
+frames miss vsync and what they were doing. Takes a frame_log.qflg, a .flog
+(decode_qflg.py -o or summarize_flog.py --rows) or an emulog from before the binary log.
 
 A frame's EE work is Frame - VSync. The vsync spin sits in the middle of the Frame
 scope, so Frame alone jitters by however much the post-flip tail (sound, dlight and
@@ -28,7 +28,7 @@ Prints, in order:
   - every FLOG#open note: the file, the ClParse and FsIo of the row it was charged to,
     and the EE work of that row and the next, which is what a mid-level load costs
 
-Usage: frame_budget.py [--pal] <emulog.txt|capture.flog>
+Usage: frame_budget.py [--pal] <frame_log.qflg|capture.flog|emulog.txt>
 """
 import sys, statistics, collections
 

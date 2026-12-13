@@ -50,7 +50,7 @@ at a small number of well defined seams — `refexport_t`, `SNDDMA_*`, `IN_*`, `
   the saved structures changed, and every failure is explained in an on-screen message box.
 - **Memory.** A `dlmalloc`-backed program-wide heap with per-subsystem tag accounting, and a
   GS VRAM texture heap with LRU eviction and defragmentation.
-- **Compressed game data.** An optional zip pack, `pak0.pkz` (`make pkz`), that holds the same
+- **Compressed game data.** An optional zip pack, `pak0.pkz` (the `pkz` target), that holds the same
   files as `pak0.pak` in 92 MB instead of 175, so a level load reads about half the bytes off a
   USB stick and takes 25-40% less time. It is inflated on the EE as it is read.
 - Runs on both the **PCSX2 emulator** and **real hardware**, loading game data from
@@ -80,13 +80,15 @@ at a small number of well defined seams — `refexport_t`, `SNDDMA_*`, `IN_*`, `
    On macOS, ps2dev's `build-all.sh` also needs Homebrew's `pkgconf`, and GNU sed ahead of
    the system one, or its ps2sdk-ports step fails:
    `PATH="$(brew --prefix gnu-sed)/libexec/gnubin:$PATH" ./build-all.sh`. After updating the
-   SDK, run `make clean`: make tracks neither the SDK's headers nor its libraries.
+   SDK, rebuild from empty build trees (`rm -rf build/<preset>`): the build sees a changed SDK
+   header, but not a changed library.
 
-   `make` also builds the [host tools](#host-tools) with the machine's own C++20 compiler,
-   through **CMake 3.24 or newer**, so `cmake` has to be on `PATH` as well.
+   The build is **CMake 3.25 or newer** with **Ninja**, both on `PATH` (`brew install cmake
+   ninja` on macOS). It also builds the [host tools](#host-tools) with the machine's own C++20
+   compiler, and runs Python 3 scripts.
 
-   A `~/.zshenv` (or equivalent) along these lines is what the Makefile and the VSCode
-   tasks expect:
+   A `~/.zshenv` (or equivalent) along these lines is what the build and the VSCode tasks
+   expect:
 
    ```sh
    export PS2DEV=$HOME/ps2dev
@@ -94,11 +96,12 @@ at a small number of well defined seams — `refexport_t`, `SNDDMA_*`, `IN_*`, `
    export PATH=$PS2DEV/bin:$PS2DEV/ee/bin:$PS2DEV/dvp/bin:$PS2SDK/bin:$PATH
    ```
 
-   Both `PS2DEV` and `PS2SDK` can also be overridden on the `make` command line.
+   Both `PS2DEV` and `PS2SDK` can also be given at the first configure instead
+   (`cmake --preset debug -DPS2DEV=<path>`); the build tree keeps them.
 
 2. **PCSX2**, if you want to run it on the emulator, plus a PS2 BIOS image for it.
-   The Makefile's `run` target defaults to `/Applications/PCSX2.app/Contents/MacOS/PCSX2`;
-   override `PCSX2=` for other platforms/locations.
+   The `run` target defaults to `/Applications/PCSX2.app/Contents/MacOS/PCSX2`; configure
+   with `-DPCSX2=<path>` for other platforms or locations.
 
 3. **The Quake II game data.** Not included here and not redistributable — copy it from
    your own retail install. Place it in a `baseq2/` directory at the root of
@@ -108,7 +111,7 @@ at a small number of well defined seams — `refexport_t`, `SNDDMA_*`, `IN_*`, `
    quake2-ps2/
      baseq2/
        pak0.pak
-       pak0.pkz      (optional, made by `make pkz` - see below)
+       pak0.pkz      (optional, made by the `pkz` target - see below)
        players/      (optional, loose files)
        video/        (optional, .cin cinematics)
        music/        (optional, trackNN.adp or trackNN.wav soundtrack - see below)
@@ -118,20 +121,20 @@ at a small number of well defined seams — `refexport_t`, `SNDDMA_*`, `IN_*`, `
    A loose-file tree works as well as the `.pak`; [src/tools/host/unpak.cpp](src/tools/host/unpak.cpp)
    builds a small extractor for that.
 
-   `make pkz` converts `pak0.pak` into `pak0.pkz`: a zip of the same files, most of them
-   deflated, in 92 MB instead of 175. The game loads a `pakN.pkz` in place of the `pakN.pak`
+   The `pkz` target (`cmake --build build/debug --target pkz`) converts `pak0.pak` into
+   `pak0.pkz`: a zip of the same files, most of them deflated, in 92 MB instead of 175. The game loads a `pakN.pkz` in place of the `pakN.pak`
    beside it, so a USB stick needs only the `.pkz`, and a level load reads about half the
    bytes. [How to run](#how-to-run) says which pack suits which drive, and
    [File system](#file-system) how it works.
 
    The soundtrack is optional too. Rip the CD's audio tracks 2-11 to 16-bit PCM WAVs named
-   `baseq2/music/trackNN.wav` (NN = the CD track number; any case), then run `make music`
-   to encode them into the `trackNN.adp` files the game streams - SPU2 ADPCM at 22050 Hz,
+   `baseq2/music/trackNN.wav` (NN = the CD track number; any case), then build the `music`
+   target (`cmake --build build/debug --target music`) to encode them into the `trackNN.adp` files the game streams - SPU2 ADPCM at 22050 Hz,
    about 1.5 MB a minute, ~41 MB for the whole soundtrack. Only the `.adp` files need to go
    onto a USB stick. Input must be at 22050 Hz or exactly twice that (a CD rip); convert
    anything else first, e.g. `afconvert -f WAVE -d LEI16@22050 -c 2 in.flac out.wav` on macOS.
 
-   Skipping `make music` works too: for a track with no `.adp`, the game plays the
+   Skipping the `music` target works too: for a track with no `.adp`, the game plays the
    `trackNN.wav` itself (16-bit PCM, mono or stereo). It is the heavier option on every
    count - a CD rip is 7x the bytes of its `.adp` (176 KB/s off the USB stick), holds 128 KB
    of RAM in read buffers instead of 16 KB while it plays, and costs more EE time to resample
@@ -151,67 +154,94 @@ oxide-vcl is Rust: the build runs `cargo` (a recent stable release, from
 [rustup](https://rustup.rs)) to make `oxide-vusl` into `build/tools/oxide-vcl/`, once, and
 again only when the submodule moves to a new commit.
 
+Every build goes through a CMake preset ([CMakePresets.json](CMakePresets.json)), which names
+the config, the toolchain file ([cmake/toolchains/ps2-ee.cmake](cmake/toolchains/ps2-ee.cmake))
+and the build directory, `build/<preset>/`:
+
 ```sh
-make            # debug build -> build/debug/quake2.elf (+ host tools)
-make release    # optimized   -> build/release/quake2.elf
-make run        # build, then launch it in PCSX2
-make iso        # disc build + disc image, see "From a disc image" below
+cmake --workflow --preset debug          # configure + build -> build/debug/quake2.elf (+ host tools)
+cmake --workflow --preset release        # optimized         -> build/release/quake2.elf
+cmake --build build/debug --target run   # build, then launch it in PCSX2
+cmake --workflow --preset iso_release-image   # disc build + disc image, see "From a disc image"
 ```
 
-Header dependencies are tracked automatically (`-MMD`), so editing a header rebuilds only
-the affected objects.
+A workflow preset configures (a no-op once the tree exists) and builds. Once a tree is
+configured, `cmake --build build/<preset>` builds it, and `--target <name>` builds one of the
+targets below. CMake tracks header dependencies, the flags and its own files, so editing a
+header rebuilds only the objects that include it, and a changed CMake file or cache variable
+rebuilds what it affects; no clean is needed after either. The build is
+[CMakeLists.txt](CMakeLists.txt) and the modules in [cmake/](cmake/):
+[Q2Config.cmake](cmake/Q2Config.cmake) holds every config's flags.
 
-[CI](.github/workflows/ps2.yml) runs `make` and `make release` on Linux for every push and pull
-request that changes more than the documentation, inside the ps2dev project's
+[CI](.github/workflows/ps2.yml) builds every preset on Linux for every push and pull request
+that changes more than the documentation, inside the ps2dev project's
 [`ps2sdk` container image](https://github.com/ps2dev/ps2sdk/pkgs/container/ps2sdk), pinned to
-one build of it, and then builds the two disc builds' ELFs. It checks that every config
-compiles and links, and keeps no ELF: releases are packaged from local builds, as described
-below.
+one build of it. It checks that every config compiles and links, and keeps no ELF: releases
+are packaged from local builds, as described below.
 
-#### Debug and release
+#### Build configurations
 
-| | `make` (debug) | `make release` |
+| | `debug` | `release` | `profile` |
+| --- | --- | --- | --- |
+| Optimization | `-O2` | `-O3` | `-O3` |
+| Debug info | `-gdwarf-2 -gz` | none | none |
+| `PS2_Assert` / `PS2_AssertMsg` | on | compiled out | compiled out |
+| `PS2_QUAKE_DEBUG` (tests, debug-only code) | in | compiled out | compiled out |
+| `PS2_QUAKE_PROFILE` (profiler, frame log, `ps2_perftest`) | in | compiled out | in |
+
+`release` keeps every debug tool out; `release_lto`, the same with link-time optimization, is
+what ships (and `iso_release_lto` its disc build). `profile` is `release` with the profiler and
+the frame log in, which is what a performance capture runs, on PCSX2 or a console; `profile_lto`
+measures the build that ships.
+
+Two variants of those build with **link-time optimization** (`-flto`): `profile_lto` and
+`release_lto`. GCC then optimizes across source files at the link, inlining across them in
+particular; the load-time sources keep their `-Os`. It makes the code about 93 KB larger.
+[performance.md](.claude/rules/performance.md) has the A/B against the plain builds.
+
+The **disc builds** ([From a disc image](#from-a-disc-image-open-ps2-loader-pcsx2)) are the
+same configs with `PS2_QUAKE_ISO=1`, which every config defines to 0 or 1: `iso_debug`,
+`iso_release`, `iso_release_lto`, `iso_profile` and `iso_profile_lto`. Each also has an
+`<preset>-image` preset that makes its disc image, `build/<preset>/quake2.iso`, besides the ELF.
+
+| Preset, and its disc build | Config | LTO |
 | --- | --- | --- |
-| Optimization | `-O2` | `-O3` |
-| Debug info | `-gdwarf-2 -gz` | none |
-| `PS2_Assert` / `PS2_AssertMsg` | on | compiled out |
-| `PS2_QUAKE_DEBUG` (tests, debug-only code) | in | compiled out |
+| `debug`, `iso_debug` | debug | no |
+| `release`, `iso_release` | release | no |
+| `release_lto`, `iso_release_lto` | release | yes |
+| `profile`, `iso_profile` | profile | no |
+| `profile_lto`, `iso_profile_lto` | profile | yes |
 
-Each config keeps its own object tree under `build/<config>/`, so switching back and forth
-neither mixes objects built with different flags nor forces a full rebuild. `release` is
-just a config selector, so it composes: `make release run` builds and launches the release
-ELF. `BUILD=debug` / `BUILD=release` does the same thing from the command line.
+Each preset keeps its own tree under `build/<preset>/`, so switching between them neither mixes
+objects built with different flags nor forces a full rebuild. The host tools and oxide-vusl
+are built once into `build/tools/` and shared by every tree.
 
-The disc builds are two more configs, `iso_release` and `iso_debug` (`make iso`, `make iso_dbg`,
-or `BUILD=iso_release` / `BUILD=iso_debug` for the ELF alone), with the release and debug flags
-and `PS2_QUAKE_ISO=1`, which every config defines to 0 or 1. See
-[From a disc image](#from-a-disc-image-open-ps2-loader-pcsx2).
-
-Both configs **strip** the linked ELF, which is mostly about the debug build — DWARF
+Every config **strips** the linked ELF, which is mostly about the debug build: DWARF
 dominates its size, and stripping saves several MB of file size. Nothing is lost: the
 PS2 loader only reads program headers, and the full symbols stay next to it in
-`quake2_unstripped.elf` (feed that one to `addr2line` to resolve a crash address). Build
-with `STRIP_ELF=0` to ship the unstripped ELF as `quake2.elf` instead.
+`quake2_unstripped.elf` (feed that one to `addr2line` to resolve a crash address). Configure
+with `-DQ2_STRIP_ELF=OFF` to ship the unstripped ELF as `quake2.elf` instead.
 
-#### Makefile targets
+#### Build targets
+
+`cmake --build build/<preset> --target <name>`:
 
 | Target | What it does |
 | --- | --- |
-| `make` / `make all` | Builds `build/debug/quake2.elf` and the host tools. |
-| `make release` | The same, optimized, into `build/release/quake2.elf`. |
-| `make run` | Builds, symlinks `build/<config>/baseq2` → `baseq2/`, and launches PCSX2 with the ELF (a disc build: boots its image). |
-| `make iso` / `make iso_dbg` | Builds the release or debug disc build and makes its disc image, `build/iso_<config>/quake2.iso`, from `baseq2/` (`ISO_DATA=`, `ISO_FLAGS=`). |
-| `make tools` | Builds the host-side command line tools into `build/tools/` (see below). |
-| `make music` | Encodes every `baseq2/music/trackNN.wav` into the `trackNN.adp` file beside it, skipping up-to-date ones. |
-| `make pkz` | Converts every `baseq2/pakN.pak` into the compressed `pakN.pkz` beside it, skipping up-to-date ones. |
-| `make compiledb` | Regenerates `compile_commands.json` from the Makefile, for IntelliSense/clangd. Run after adding or removing source files. |
-| `make clean` | Removes all build artifacts, every config. |
-| `make clean_vu` | Removes only the assembled VU microprograms (`build/vu/`). |
+| (default) | Builds `build/<preset>/quake2.elf` and the host tools. |
+| `run` | Builds, then launches PCSX2 with the ELF (a disc build: makes the image and boots it). `build/<preset>/baseq2` links to the repo's `baseq2/`. |
+| `iso` | Disc builds only: makes `build/<preset>/quake2.iso` from `baseq2/` (`-DQ2_ISO_DATA=`, `-DQ2_ISO_FLAGS=`). The `-image` presets build it. |
+| `tools` | Builds the host-side command line tools into `build/tools/` (see below). |
+| `music` | Encodes every `baseq2/music/trackNN.wav` into the `trackNN.adp` file beside it, skipping up-to-date ones. |
+| `pkz` | Converts every `baseq2/pakN.pak` into the compressed `pakN.pkz` beside it, skipping up-to-date ones. |
+| `compiledb` | Writes the repository's `compile_commands.json`, for IntelliSense/clangd, from the `debug` and `iso_debug` trees. Run after adding or removing source files. |
+| `clean` | Removes the tree's objects and ELF (not the shared host tools). `rm -rf build/<preset>` starts it over. |
 
 To cut a release, [make_github_release.sh](src/tools/scripts/make_github_release.sh) `[-f] [-u]
-[version]` runs `make clean`, `make`, `make release`, `make BUILD=iso_debug` and `make
-BUILD=iso_release`, then packages each config's `quake2.elf` and its disc build (as
-`quake2_disc.elf`) with [make_iso.py](src/tools/scripts/make_iso.py), `LICENSE`,
+[version]` builds the `debug`, `release_lto`, `iso_debug` and `iso_release_lto` presets from
+empty trees, then packages each config's `quake2.elf` and its disc build (as `quake2_disc.elf`;
+the release package ships the LTO builds, see [Build configurations](#build-configurations)) with
+[make_iso.py](src/tools/scripts/make_iso.py), `LICENSE`,
 [RELEASE_NOTES.txt](misc/RELEASE_NOTES.txt) (its `@VERSION@` and `@COMMIT@` filled in, so it points
 to the exact source), an empty `baseq2/` tree and the committed `config.cfg` into
 `github_rel_<version>/` (one zip per config), so a player can make a disc image from their own
@@ -219,12 +249,13 @@ to the exact source), an empty `baseq2/` tree and the committed `config.cfg` int
 `quake2_unstripped.elf` and `quake2_disc_unstripped.elf`. `version` defaults to `VERSION` in
 `src/common/q_common.h`.
 
-The host tools and the assembled VU microprograms are config-independent (no EE compiler
-flag reaches either), so they are built once and shared, outside `build/<config>/`.
-
-Useful variable overrides: `BUILD=`, `STRIP_ELF=`, `PS2DEV=`, `PS2SDK=`, `PCSX2=`,
-`HOST_CXX=`, and `-DPS2_FS_BASE_PATH=\"host:.\"` in `COMMON_DEFS` to pin the game data path
-and skip autodetection.
+Cache variables, given at configure time (`cmake --preset <preset> -D<name>=<value>`):
+`PCSX2`, `PS2DEV`, `PS2SDK`, `Q2_STRIP_ELF`, `Q2_HOST_CC`/`Q2_HOST_CXX` (the host tools'
+compilers), `Q2_FPFLAGS` (the floating-point flags, for an A/B), and `Q2_EXTRA_DEFINES`, more
+`-D`s for every source, e.g. `PS2_FS_BASE_PATH="host:."` to pin the game data path and skip
+autodetection, or `PS2_QUAKE_IO_LOG=1` ([io_log.h](src/ps2/debug/io_log.h)). For an
+experiment, give it a tree of its own: `cmake --preset debug -B build/debug_iolog
+-DQ2_EXTRA_DEFINES=PS2_QUAKE_IO_LOG=1`, then `cmake --build build/debug_iolog`.
 
 #### Host tools
 
@@ -253,9 +284,10 @@ and is simply copied into place):
   which are compiled into the ELF so the executable can show its boot splash and print errors
   before any game data is found.
 
-The C++ tools are a CMake project, [CMakeLists.txt](src/tools/host/CMakeLists.txt). `make`
-configures it once into `build/tools/cmake/`, then runs its build every time, which does
-nothing while the tools are up to date. They are built optimized (`Release`) and held to the
+The C++ tools are a CMake project of their own, [CMakeLists.txt](src/tools/host/CMakeLists.txt),
+since they build with the host's compiler rather than the EE's. The game's build configures it
+once into `build/tools/host/` ([cmake/Q2HostTools.cmake](cmake/Q2HostTools.cmake)), then runs
+its build every time, which does nothing while the tools are up to date. They are built optimized (`Release`) and held to the
 game's strict warning set as errors (`/W4` under MSVC). They build on Windows too, with MSVC.
 From the repository root:
 
@@ -283,7 +315,7 @@ emulator's host filesystem, then a PS2 HDD, then a USB drive**. Each wants a dif
 | Best for | development and debugging | playing on a console | a console without an HDD |
 | A level load | a few seconds | about 15 s | about 30 s |
 
-**Which pack.** `make pkz` turns `pak0.pak` into `pak0.pkz`, the same files compressed into
+**Which pack.** The `pkz` target turns `pak0.pak` into `pak0.pkz`, the same files compressed into
 92 MB instead of 175 (see [File system](#file-system)). When both are in `baseq2/`, the game
 loads the `.pkz` and ignores the `.pak`, so a drive needs only one of them. The `.pkz` is
 inflated as it is read, which pays off in proportion to how slow the drive is. Loading base2,
@@ -304,8 +336,8 @@ for emulator work, or move it aside.
 
 ### In PCSX2 (host filesystem)
 
-`make run` builds the debug ELF and launches it (`PCSX2 -batch -elf build/debug/quake2.elf`),
-or `make release run` the release one. PCSX2 itself needs a couple of settings that are
+`cmake --build build/debug --target run` builds the debug ELF and launches it
+(`PCSX2 -batch -elf build/debug/quake2.elf`), and `build/<preset>` in it any other config. PCSX2 itself needs a couple of settings that are
 **off by default**. Edit `PCSX2.ini` **while PCSX2 is closed** — it rewrites the file on exit
 and will clobber your changes. On macOS it lives at
 `~/Library/Application Support/PCSX2/inis/PCSX2.ini`.
@@ -450,13 +482,15 @@ the HDD or a network share, or that PCSX2 boots like any game. The repository sh
 data, so the image is made from your own:
 
 ```sh
-make iso        # disc build (release) -> build/iso_release/quake2.elf + quake2.iso
-make iso_dbg    # disc build (debug)   -> build/iso_debug/quake2.elf + quake2.iso
-make iso run    # the same, then boot the image in PCSX2
+cmake --workflow --preset iso_release-image     # disc build -> build/iso_release/quake2.elf + quake2.iso
+cmake --workflow --preset iso_debug-image       # the same, debug
+cmake --build build/iso_release --target run    # the same, then boot the image in PCSX2
 ```
 
-The image comes from `baseq2/` (`ISO_DATA=` for another folder; `ISO_FLAGS=--uncompressed-paks`
-puts the `.pak` on it instead of the `.pkz`) through
+Every disc preset (`iso_debug`, `iso_release`, `iso_release_lto`, `iso_profile`,
+`iso_profile_lto`) has its `-image` preset. The image comes from `baseq2/` (configure with
+`-DQ2_ISO_DATA=<dir>` for another folder; `-DQ2_ISO_FLAGS=--uncompressed-paks` puts the `.pak`
+on it instead of the `.pkz`) through
 [make_iso.py](src/tools/scripts/make_iso.py), which also runs on its own:
 `make_iso.py --elf quake2.elf --data /path/to/baseq2 -o quake2.iso`. It is a small ISO9660
 writer in plain Python, so nothing needs installing, and it picks the files as the USB image
@@ -493,7 +527,7 @@ What a disc build does differently:
   second one would collide with.
 - **No log or screenshots on a console**, which have nowhere to go: a crash still shows on the
   screen and goes to stdout. Under PCSX2 with the host filesystem on, `quake2.log` lands next to
-  the image and the frame and I/O logs and screenshots under `baseq2/` there (`make iso run`
+  the image and the frame and I/O logs and screenshots under `baseq2/` there (the `run` target
   links it to the repo's).
 
 PCSX2 emulates the drive's timing, so a level loads there at about a disc's pace: in a debug
@@ -540,8 +574,8 @@ For repeated tests, [make_usb_image.py](src/tools/scripts/make_usb_image.py) cre
 writable raw MBR/FAT32 image on macOS using `hdiutil`:
 
 ```sh
-make
-make release
+cmake --workflow --preset debug
+cmake --workflow --preset release
 python3 src/tools/scripts/make_usb_image.py
 ```
 
@@ -575,7 +609,8 @@ PCSX2 before replacing an attached image, then point USB2's `Msd_ImagePathMsd` a
 ## Editor setup (VSCode)
 
 The repo ships `.vscode/tasks.json` (Shift+Cmd+B → build) and `.vscode/launch.json`
-(F5 → `make run`). Those inherit the toolchain environment from your shell profile, so they
+(F5 → pick a config, build it and `run` it). The build tasks run the CMake workflow presets,
+one per config, plus an "Image:" task per disc build. Those inherit the toolchain environment from your shell profile, so they
 need no configuration.
 
 IntelliSense does need one edit: it is served by the C/C++ extension, not by a shell, so it
@@ -594,7 +629,8 @@ itself, and `PS2DEV` is the single literal path in the whole file — point it a
 }
 ```
 
-`compile_commands.json` is per-machine and `.gitignore`d; generate it with `make compiledb`.
+`compile_commands.json` is per-machine and `.gitignore`d; generate it with the `compiledb` target
+(`cmake --build build/debug --target compiledb`) or the "compile_commands.json" task.
 It carries the exact per-file flags (language standard, `-isystem` paths, warning set), so
 both the C/C++ extension and clangd see what the compiler really sees. Regenerate it whenever
 source files are added or removed.
@@ -610,11 +646,11 @@ src/
   tools/
     host/                         host-side C++ command line tools (imgdump, unpak, bspinfo, musenc, pakzip)
     scripts/                      Python helpers (symbolize, compile_commands.json generator, gen_save_tables - the save games' function/animation name tables, make_usb_image and make_iso - test and disc images), make_github_release.sh and format_usb_drive.sh
-      frame_log/                  frame-log capture analysis (summarize, compare, frame budget)
+      frame_log/                  frame-log capture analysis (decode, summarize, compare, frame budget)
     oxide-vcl/                    VUSL and VCL compilers, for the VU microprograms, and their VSCode extension in editors/vscode (git submodule)
     miniz/                        deflate codec for the save games and the compressed packs (git submodule)
   ps2/                            the PS2 backend - all new C++ code
-    system/                       main() entry point, Sys_* seam, IOP boot, dlmalloc heap
+    system/                       main() entry point, Sys_* seam, IOP boot, dlmalloc heap, background file writer
     renderer/                     GS front-end, VRAM heap, textures, models, VU1 path
       vu1progs/                   VU1 microprograms (.vusl) and their shared frame.vush
     audio/                        SNDDMA_* seam, audsrv device, mix ring, CD music streaming
@@ -881,7 +917,7 @@ no CDVD path, so [cd_audio.cpp](src/ps2/audio/cd_audio.cpp) implements the `CDAu
 module over loose `baseq2/music/trackNN.adp` files instead. They are SPU2 ADPCM - the PS2's
 native sample format, 3.5x smaller than 16-bit PCM - chunk-interleaved so the same files
 could later be streamed straight into SPU2 voices. A track with no `.adp` falls back to its
-`trackNN.wav` (16-bit PCM), so the music plays even if `make music` was never run.
+`trackNN.wav` (16-bit PCM), so the music plays even if the `music` target was never run.
 [`MusicStream`](src/ps2/audio/music_stream.h) keeps just two read buffers in flight - 32 KB
 each for ADPCM (~1.3 s at 22050 Hz), up to 64 KB each for a WAV (~740 ms of a CD rip) - and
 decodes on demand. The buffers come from the heap when a track starts and go back when it
@@ -994,7 +1030,7 @@ mostly reads, so the changes are all about reading less, less often:
   its file, up to 64 KB, so a model is one read rather than one per KB.
 - **Compressed packs.** For each `pakN.pak`, the game first looks for a `pakN.pkz` and loads
   it instead. A pkz is a standard zip ([pkz_format.h](src/ps2/fs/pkz_format.h)) made by
-  `pakzip` (`make pkz`), with the pak's names in the pak's order. Each file is deflated or,
+  `pakzip` (the `pkz` target), with the pak's names in the pak's order. Each file is deflated or,
   if deflate saves less than 10%, stored: decoding costs the console time, and for most
   sounds it would buy back fewer bytes than it costs. pak0 shrinks from 175 MB to 92 MB:
   maps to 41%, wall textures 44%, images 17-28%, models 75%; sounds hardly compress (88%).
@@ -1039,7 +1075,7 @@ mostly reads, so the changes are all about reading less, less often:
   draw, never drawn as a placeholder; a missing one behaves as before). The design is
   [background-loading.md](misc/docs/plans/background-loading.md), and `ps2_testaio 1` is its
   self-test. Tag `Aio`.
-- **Disc builds** (`make iso`, `PS2_QUAKE_ISO`) read the game data off a CD/DVD, or the disc
+- **Disc builds** (the `iso_*` presets, `PS2_QUAKE_ISO`) read the game data off a CD/DVD, or the disc
   image Open PS2 Loader serves in its place, through
   [cdvd_device.cpp](src/ps2/fs/cdvd_device.cpp): the disc's ISO9660 directories are read into an
   index at boot (7 KB, 75 ms in PCSX2), and the device is put in front of newlib's file calls as
@@ -1057,7 +1093,7 @@ mostly reads, so the changes are all about reading less, less often:
   thread used to refill, 93 ms a time from a USB stick, was the cinematic stutter: each refill
   frame overran audsrv's 106 ms ring. `ps2_readahead_kb` sizes the ring (512 KB default, 256 KB
   when memory is short, 0 = the old stream; a demo's is 64 KB); a deflated pkz entry still gets
-  the old stream, so `make pkz` stores the demos (`pakzip --store-ext .dm2`). From a deflated
+  the old stream, so the `pkz` target stores the demos (`pakzip --store-ext .dm2`). From a deflated
   `.dm2` each 64 KB refill froze a demo frame for 80 ms on the HDD.
 
 ### System and memory
@@ -1187,8 +1223,8 @@ and refresh registration, and every file read with its size and read time. While
 up, a heartbeat a second shows the client's state. "+ms" is the time since the previous trace,
 so a step's duration is on the line that ends it.
 
-**I/O log:** pass `-DPS2_QUAKE_IO_LOG=1` in `CONFIG_DEFS` (it ships 0; clear
-`build/<config>/src` first, since make doesn't track flags) and every level load writes what it
+**I/O log:** build with `-DQ2_EXTRA_DEFINES=PS2_QUAKE_IO_LOG=1`
+(it ships 0; see [Build targets](#build-targets) for a tree of its own) and every level load writes what it
 read to `baseq2/io_log.txt` (each boot starts it afresh): a line per file with its time in the file system,
 bytes delivered, bytes read from the drive, time waiting for the drive and time inflating, and a
 summary per load ([io_log.h](src/ps2/debug/io_log.h)). The lines are kept in RAM until the load
@@ -1199,6 +1235,24 @@ start the load from the menu or by a level change - a `map` typed at the console
 loading plaque, and only loads under the plaque are logged. The in-game console shows
 `I/O log: recording load N` as a load starts and `I/O log: load N (maps/...) written to <path>`
 as it ends, or a warning naming what failed.
+
+**Frame log:** in a profiling build (debug, or a release with `PS2_QUAKE_PROFILE=1`),
+`ps2_frame_log 1` (the perf test sets it) writes one row per frame to `baseq2/frame_log.qflg`
+on the drive the game runs from: every profile event's time and the draw, VRAM, chain, sound
+and loader counters ([profile.cpp](src/ps2/renderer/profile.cpp)). A row is binary, a copy of
+the frame's 32-bit values with timings as raw cycles, so the main thread formats no text
+([frame_log.h](src/ps2/debug/frame_log.h) has the format). It goes into one half of a 64 KB
+double buffer, and a background thread two priorities below the main one writes the other half
+to the drive, one open/append/close per flush, while the main thread and the loader sleep
+([appender.h](src/ps2/system/appender.h), [background_writer.h](src/ps2/system/background_writer.h)).
+So no frame waits for the drive, and no row is left out for the log's sake; the `logBusy` and
+`logFlush` columns say which rows a flush overlapped. A flush starts at half full (about 2 s of
+rows at 60 fps) or after 2 s, never while the background loader has a request queued unless
+the buffer is 7/8 full; with both halves taken rows are dropped, counted, and reported by the
+decoder. The buffers (128 KB) and the thread's stack (16 KB) exist only while the log runs,
+under the `Debug` heap tag. `src/tools/scripts/frame_log/decode_qflg.py` turns the file into
+the `FLOG` text rows the summarize, compare and frame budget scripts read (they take the
+`.qflg` directly too).
 
 **Loading screen:** while the loading plaque is up, the screen shows the plaque with a status
 bar naming the file being read, and the files, megabytes and seconds so far. It's redrawn at
@@ -1317,12 +1371,12 @@ body armor, the power shield, health and every other item), and in the builds th
 `quit after a test` (`ps2_test_quit`),
 `start perf test` (`ps2_perftest`, profiling builds: demo1, demo2, then the `eou1_` and `ntro`
 cinematics) and `start map cycle` (`ps2_testmaps`, debug
-builds). The two cheat rows need a game in progress (not the attract demos) and, as the console
+and profiling builds). The two cheat rows need a game in progress (not the attract demos) and, as the console
 commands do, `cheats 1` in deathmatch; otherwise they say why under the menu. The two report rows
 open the console on what they printed, stopping the attract loop
 first as "open console" does; L2/R2 scroll it, and Select goes back to the demos. Every level
-the tests load autosaves slot 0 to the save device, the memory card by default. A console's
-perf capture reaches a file only in a `PS2_QUAKE_FRAME_LOG_FILE=1` build (see
+the tests load autosaves slot 0 to the save device, the memory card by default. The perf
+capture lands in `baseq2/frame_log.qflg` on the drive the game runs from (see
 [performance.md](.claude/rules/performance.md)).
 
 **GPU sampler:** debug and profiling builds (`PS2_QUAKE_GPU_SAMPLER`, which follows

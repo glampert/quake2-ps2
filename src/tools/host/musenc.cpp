@@ -10,7 +10,7 @@
  *    musenc [-r rate] <in.wav> <out.adp>   encode; rate defaults to 22050, the game's mix rate
  *    musenc -d <in.adp> <out.wav>          decode back to 16-bit PCM, to listen to or diff
  *
- *  `make music` runs the first form over every baseq2/music/trackNN.wav.
+ *  The `music` build target runs the first form over every baseq2/music/trackNN.wav.
  *
  *  Input at the target rate is encoded as is. Input at exactly twice the target - a 44.1kHz
  *  CD rip for the default 22050 - is first halved through a windowed-sinc low-pass. Any

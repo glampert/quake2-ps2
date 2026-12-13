@@ -6,12 +6,12 @@
  *        NOTE: Shared header between C and C++.
  *
  *        PS2_QUAKE_IO_LOG is 0 in the repository, and every hook then compiles to nothing. For a
- *        local test build pass -DPS2_QUAKE_IO_LOG=1 in CONFIG_DEFS, after clearing the objects
- *        (make doesn't track flags):
+ *        local test build, configure a tree of its own beside the preset's with the define added:
  *
- *          rm -rf build/debug/src && make CONFIG_DEFS='-DPS2_QUAKE_DEBUG=1 -DPS2_QUAKE_ASSERTS=1 -DPS2_QUAKE_PROFILE=1 -DPS2_QUAKE_IO_LOG=1'
+ *          cmake --preset debug -B build/debug_iolog -DQ2_EXTRA_DEFINES=PS2_QUAKE_IO_LOG=1
+ *          cmake --build build/debug_iolog
  *
- *        and the same rm -rf and a plain make afterwards.
+ *        (any preset works the same way, e.g. profile for a console capture).
  *
  *        A load is the loading plaque's lifetime (PS2_LoadingScreenBegin to End). Every file it
  *        reads gets a line, and the load a summary:
@@ -29,8 +29,8 @@
  *        Streams read with raw fread (the demo and cinematic readers) are not seen.
  *
  *        The lines stay in RAM until the load ends, then go to stdout and are appended to
- *        <gamedir>/io_log.txt with one open/write/close, as frame_log.txt is: the log's own
- *        writes stay out of the load they measure. Each boot starts the file afresh. The in-game
+ *        <gamedir>/io_log.txt with one open/write/close: the log's own writes stay out of the
+ *        load they measure. Each boot starts the file afresh. The in-game
  *        console says when a load starts being recorded and where it was written, or why the
  *        write failed: on a console nothing reads stdout, so that is how a run is checked. The load trace with ps2_logfile 1 costs about
  *        23 ms per line on a USB drive, which is why it can't be used for this.

@@ -283,7 +283,7 @@ paths:
   plays two refills, and the demo switch adds demo2's first fill. One costs 135-630 ms,
   because it waits out a pending music read (`audio.md`). Server holds the time, one row
   before the slow Frame (see `frame_budget.py`). Only demo playback streams like this.
-  **Gone since 2026-11-01:** `make pkz` stores the demos, so they stream through the loader's
+  **Gone since 2026-11-01:** `the `pkz` target stores the demos, so they stream through the loader's
   read-ahead ring (64 KB for a demo) like the cinematics; from the HDD the two 80 ms refill
   frames (base2 1722, waste2 4921) went with them (the 2026-11-01 bullet above).
 
@@ -411,9 +411,9 @@ paths:
     more reads would come from the drive's read-ahead; on USB, small neighbours would share
     commands and BDM's 4 KB read cache (`bd_cache.c`). Also cluster-aligned 32 KB reads in the
     pkz reader (one whole-cluster command each), and the WAV delta filter (fewer bytes).
-- **Console A/B recipe.** Use a release build with the log on:
-  `rm -rf build/release/src && make release CONFIG_DEFS='-DPS2_QUAKE_DEBUG=0 -DPS2_QUAKE_ASSERTS=0 -DPS2_QUAKE_PROFILE=0 -DNDEBUG -DPS2_QUAKE_IO_LOG=1'`,
-  then the same `rm -rf` and a plain `make release` afterwards.
+- **Console A/B recipe.** Use a release build with the log on, in a tree of its own:
+  `cmake --preset release -B build/release_iolog -DQ2_EXTRA_DEFINES=PS2_QUAKE_IO_LOG=1`, then
+  `cmake --build build/release_iolog`.
   - Build one USB image with `make_usb_image.py` and one with `--uncompressed-paks`.
   - Start each load from the menu (New Game) or by a level change. A `map` typed at the
     console, or a load from a disconnected client, raises no loading plaque and isn't logged.
@@ -472,7 +472,7 @@ paths:
   implied: GCC 15.2 emits a bare `sqrt.s` for `sqrtf`/`std::sqrt`, `abs.s` for `fabsf`,
   `min.s` for `fminf` and `rsqrt.s` for `1.0f / sqrtf(x)`, with or without the flag. (The
   header of `math_c.h` says otherwise; it predates this check.)
-- **`-fno-signed-zeros` is the FP flag that pays** (in the Makefile's `EE_FPFLAGS` since
+- **`-fno-signed-zeros` is the FP flag that pays** (in the build's FP flags, now `Q2_FPFLAGS`, since
   2026-11-21, with `-fno-math-errno -fno-trapping-math`). It turns every float clamp written
   as compare-and-select into branchless `min.s`/`max.s`, and folds `x + 0.0f`. Release: 140
   functions changed, -1065 instructions, -4.2 KB of text; that flag alone accounted for
@@ -482,6 +482,46 @@ paths:
   0.198 → 0.171 µs per particle), EntCull -4.2%, ClScene -1.0%, View -0.5%, the rest within
   ±0.4%. On hardware the gain should be larger: the removed branches were `bc1t` pairs with
   `nop`s in their delay slots, and PCSX2 charges per instruction.
+- **LTO (`-flto=auto`, the `*_lto` presets) is 2.4% less EE work per frame in PCSX2**
+  (2026-12-13, `profile` against `profile_lto` at `edd3d4d`,
+  `build/baselines/cmake-lto-2026-12-13/`). EE work (Frame - VSync - GsWait) mean 4023 → 3926
+  µs, p99 14261 → 13891; per segment base2 -1.74%, waste2 -1.78%, eou1_ -1.83%, ntro -2.98%;
+  demo frames over 17.5 ms 95 → 80. The columns: Server -23%, SndMix -20%, ClScene -7.5% (where
+  the gain comes from is not traced), EntCull -3.1%, EntShadow -2.6%, Cinematic -2.8%; the
+  renderer's hot stages barely move (View -0.3%, EntGeom -0.5%, TexChains 0%) and a few got
+  slower: LmChains +3.2%, LmChain +1.9%, World +0.8%, TurbSurfs +6.7% (2 µs). Same-build re-runs
+  of either ELF matched to the row, so none of this is noise; the demo boundaries matched, and
+  the draw counts to 0.2% (tris, particles: the timing effect above). The price is `.text`: +93
+  KB (+6.3%; release 1435 → 1531 KB), RAM the levels lose
+  ([memory-budget.md](memory-budget.md)). PCSX2 charges per instruction and models no cache, so
+  a console capture (`iso_profile` against `iso_profile_lto`, or the USB/HDD `profile` pair) is
+  what decided whether `release_lto` ships: the larger code could cost I-cache misses that PCSX2
+  can't show. It did not (the console captures below), and the release packages ship
+  `release_lto` and `iso_release_lto` since 2026-12-13 (the user's call).
+- **LTO on the console (2026-12-13, NTSC forced, `profile` and `profile_lto` at `4e8080a`, one
+  run each from USB and from HDD, `build/baselines/profile_lto/`):** the CPU columns move the
+  same on both drives, so they are the code, not the run: TexChains -7.0/-6.5% (USB/HDD),
+  EntCull -20%, SndMix -14%, ClScene -4.8/-4.0%, World -2.1/-1.5%, View -1.2/-0.7%; slower
+  EntShadow +7%, EntGeom +1.1/+1.8%, BspWalk +1.0/+1.6%. GsWait unchanged (-0.7/+5.2%, ~0.6 ms).
+  Work per 3D frame without the I/O columns (Frame - VSync - GsWait - FsIo - Input - Cinematic,
+  past each map's first 30 frames): base2 -2.1/-2.0%, waste2 -1.2/-1.5%; the cinematics' rest
+  -4.4 to -6.7% (the `Cinematic` decode itself +0.7%). PCSX2 said -1.7% on the demos: the larger
+  code cost no I-cache regression that a console shows. The raw totals disagree between the
+  drives (USB waste2 +4.2%, HDD -2.4%) through the I/O-bound columns alone: Input +81% on USB
+  and -16% on HDD (the keyboard poll behind the drive's reads), FsIo, Server and ClParse on USB.
+  So compare console captures on CPU columns; a single run's I/O columns are noise.
+- **On the console the frame log's flushes drop frames** (found in the LTO captures above):
+  every dropped steady demo frame, USB 12/18 and HDD 31/28 (profile/LTO), lies 1-9 frames from a
+  row with `logFlush` (the background writer, `system/appender.h`, since `e4e3d18`), at 50-390 ms
+  that no column holds; a flush comes every ~116 frames. PCSX2 shows none. So until that is
+  fixed, console drop counts measure the log, not the build: the 2026-11-16 NTSC HDD capture,
+  logged as text before it, had 2. Not yet traced (the writer thread's priority, or its fileXio
+  write holding an RPC the main thread waits on, are the suspects).
+- LTO needed two of id's declarations fixed (`infantry_die`, `SP_info_player_intermission`:
+  `-Wlto-type-mismatch`, harmless), and the generated save tables compiled without `-flto`
+  (their placeholder declarations). A Debug + LTO scratch build passed `ps2_testsaves 1`, and
+  `release_lto`, `iso_release_lto` and `iso_profile_lto` booted to a map (the disc ones off
+  their images) with nothing in the log.
 
 ## What a PCSX2 capture can and can't show
 
@@ -571,13 +611,13 @@ the guard band to 0.25 through a test cvar (since removed), so the PCSX2 compari
 - **The guard band's width costs the GS nothing measurable:** GsWait was 5.39 ms at 0.25 and
   5.42 ms at 0.8 on the console, with EE work about the same. So narrowing it buys no speed, and
   the test cvar was dropped.
-- **Capturing on a console:** the frame log goes to stdout, which a console has nobody reading.
-  Build with `PS2_QUAKE_FRAME_LOG_FILE=1` (profile.h, shipped as 0) and each 64-frame dump is
-  also appended to `baseq2/frame_log.txt` with one open/write/close. A profiling release for a
-  console capture:
-  `rm -rf build/release/src && make release CONFIG_DEFS='-DPS2_QUAKE_DEBUG=0 -DPS2_QUAKE_ASSERTS=0 -DPS2_QUAKE_PROFILE=1 -DPS2_QUAKE_FRAME_LOG_FILE=1 -DNDEBUG'`,
-  then the same `rm -rf` and a plain `make release` afterwards. Adding `-DPS2_QUAKE_IO_LOG=1`
-  gives the same run an `io_log.txt` of every plaque-covered load (per-file read speeds, which
+- **Capturing on a console:** since 2026-12-13 every profiling build writes the frame log to
+  `baseq2/frame_log.qflg` on the drive it runs from (before, it went to stdout and only a
+  `PS2_QUAKE_FRAME_LOG_FILE=1` build appended 64-frame dumps to `frame_log.txt`, on the main
+  thread). A console capture runs the `profile` preset (release plus `PS2_QUAKE_PROFILE`), or
+  `iso_profile` from a disc; "the profiling release" in older notes is that build, made then by
+  hand with `CONFIG_DEFS`. A tree with `-DQ2_EXTRA_DEFINES=PS2_QUAKE_IO_LOG=1` (`cmake --preset
+  profile -B build/profile_iolog ...`) gives the same run an `io_log.txt` of every plaque-covered load (per-file read speeds, which
   calibrate the USB command-cost model above); its one write per load lands in the first frame
   after the plaque, so expect a spike in each demo's first row. Keep `ps2_logfile` off for a
   capture, since every console print through it is a ~23 ms USB write. The perf test allows
@@ -599,27 +639,50 @@ close the others came, and loses meaning once the ring has run dry. The run's cl
 gap (gs.h `PresentClock::worstWriteTicks`); it has to stay well inside the ~1500 µs blanking
 interval, and read 1 µs in PCSX2.
 
-1. Back up `baseq2/config.cfg` and set `ps2_perftest "1"` in it. `make run`.
-2. Wait for `PerfRun: complete` / `FLOG#end` in emulog, then copy `emulog.txt` into
-   `build/baselines/<tag>.emulog.txt` before the next launch overwrites it.
+1. Back up `baseq2/config.cfg` and set `ps2_perftest "1"` in it.
+   `cmake --build build/debug --target run` (or `build/profile`).
+2. Wait for `PerfRun: complete` in emulog (the quit follows), then move
+   `baseq2/frame_log.qflg` to `build/baselines/<tag>.qflg`: the next capture truncates it. Keep
+   `emulog.txt` beside it as `<tag>.emulog.txt` if the run's console lines matter.
 3. Restore the config: the quit rewrites it. Since 2026-10-12 the run puts back the panel cvars
    and `developer` it changed before quitting (verified: the written config kept all five
    `ps2_show_*` at 1), so only `ps2_perftest` differs, set back to 0.
-4. `src/tools/scripts/frame_log/summarize_flog.py <emulog> --rows build/baselines/<tag>.flog`,
-   then `compare_flog.py <before> <after>`. `frame_budget.py` realigns Server/ClParse (they
-   land one row early) and lists each `FLOG#open` load with its cost.
+4. `src/tools/scripts/frame_log/decode_qflg.py build/baselines/<tag>.qflg -o build/baselines/<tag>.flog`
+   (it says on stderr if rows were dropped, the tail is truncated or the End record is missing),
+   then `summarize_flog.py` and `compare_flog.py <before> <after>`. Every script takes a `.qflg`,
+   a `.flog` or an old emulog, so captures from before the binary log still compare.
+   `frame_budget.py` realigns Server/ClParse (they land one row early) and lists each
+   `FLOG#open` load with its cost.
 
+- **The binary frame log (2026-12-13)**: rows go to `frame_log.qflg` as copies of the frame's
+  values, written by a background thread (system/appender.h); before, 64-row batches were
+  printed as text from the main loop and the frame each dump stretched was left out of the log.
+  The A/B in PCSX2 (debug, same commit otherwise; `build/baselines/framelog-text-2026-12-13.flog`
+  against `framelog-binary-2026-12-13.qflg`): steady demo frames matched (EE work mean 4419 →
+  4414 µs, p99 7366 → 7342, 0 drops either way), every rendering column -0.6% (the rate effect
+  below), and the capture held **233 more steady frames** in the same two demos: each of the
+  ~120 dumps had cost the main thread ~32 ms, two extra fields, in PCSX2. 194 flushes, none
+  forced, 0 bytes dropped, the slowest 12 ms on the writer; rows a flush overlapped
+  (`logBusy`/`logFlush`) cost what the others did. **Demo boundaries moved with it**
+  (`FLOG#map,4183`, `7913` → `4244`, `8029`), so they only repeat between captures of the same
+  log. **The text log lost every load:** loading frames are drawn from inside the load, where
+  the main-loop dump never runs, so its batch filled and rows were dropped: frames 65-117 (base2's
+  5.6 s load) and 4212-4273 (waste2's 3.7 s) were missing from every text capture, and so were
+  any 64-plus-frame stretch away from the main loop. Hence Frame's mean +3.0% and FsIo's +7.6%
+  over all rows. Opens are named up to 16 a row now (16 a dump before): 239 notes against 43.
+  The cinematics' `vramResident` read 82 against 60 (the old run evicted 21 textures at eou1_'s
+  start, the new one none): the timing shift reordering the texture heap, not traced further.
 - If the notes show `pics/m_main_*.pcx` or `pause.pcx` mid-demo, a stray host key reached
   PCSX2's USB keyboard and opened the menu. Re-run with focus away from PCSX2.
-- **Profiling a release build:** set `-DPS2_QUAKE_PROFILE=1` in the release `CONFIG_DEFS`,
-  `rm -rf build/release/src`, `make release run` with `ps2_perftest 1`. Revert and rebuild
-  clean afterwards.
+- **Profiling a release build:** the `profile` preset is one (`profile_lto` with LTO):
+  `cmake --workflow --preset profile`, then `cmake --build build/profile --target run` with
+  `ps2_perftest 1`.
 - `build/baselines/` is untracked and local, holding captures, summaries and config backups.
 
 ## The GPU sampler (`PS2_QUAKE_GPU_SAMPLER`, since 2026-11-28)
 
 GsWait says how long the EE waited, not on what. Debug and profiling builds (the macro follows
-`PS2_QUAKE_PROFILE`; a `CONFIG_DEFS` with `-DPS2_QUAKE_GPU_SAMPLER=0` turns it off for an A/B)
+`PS2_QUAKE_PROFILE`; a tree configured with `-DQ2_GPU_SAMPLER=OFF` turns it off for an A/B)
 sample VPU-STAT, VIF1_STAT, GIF_STAT and D1_CHCR on every pass of `cmdbuf::WaitIdle`'s two spins
 and charge the cycles to `gpuVu`, `gpuGs`, `gpuDirect`, `gpuVif` or `gpuTail` (cmd_buffer.h
 has the rules, ported from doom3-bfg-ps2's 037606c). `gs::UploadTexture`'s PATH3 wait goes to
@@ -683,8 +746,10 @@ gets the ten columns at the end of a row, after `sndPlay`.
 
 ## Codegen A/B across the backend (no tree edits)
 
-- Baseline: `make release`, then snapshot `build/release/src/ps2/**/*.o` to the scratchpad.
-- Take the exact compile line from `make -n <obj>` (or `make -n -W <file>`).
+- Baseline: `cmake --workflow --preset release`, then snapshot
+  `build/release/CMakeFiles/q2_cxx.dir/src/ps2/**/*.obj` to the scratchpad.
+- Take the exact compile line from `build/release/compile_commands.json`, or
+  `ninja -C build/release -t commands <object>`.
   `SIZE_OPT_CXX_SRC` objects get **`-Os` per object**, and an ad-hoc `-O3` shows dozens of
   spurious diffs. Always build a **control** set with unmodified headers first and require
   zero diffs against the baseline.

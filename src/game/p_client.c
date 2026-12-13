@@ -167,7 +167,9 @@ void SP_info_player_coop(edict_t * self)
 The deathmatch intermission point will be at one of these
 Use 'angles' instead of 'angle', so you can set pitch or roll as well as yaw.  'pitch yaw roll'
 */
-void SP_info_player_intermission(void)
+// [PS2_QUAKE]: Takes the entity, as g_spawn.c declares it and calls it, so LTO's check across
+// files agrees (-Wlto-type-mismatch); id's took none and ignores it either way.
+void SP_info_player_intermission(edict_t * ent)
 {
 }
 

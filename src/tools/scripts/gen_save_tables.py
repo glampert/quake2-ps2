@@ -20,7 +20,8 @@
 #
 # The generated file includes no game headers. It declares each symbol with a placeholder
 # type instead (void f(void) / const char m[]): only the addresses are used, and without
-# the real prototypes in sight nothing conflicts. That relies on the build not using LTO.
+# the real prototypes in sight nothing conflicts. An LTO build compiles it without -flto
+# (CMakeLists.txt), so the placeholders never meet the real declarations there either.
 #
 #     gen_save_tables.py --nm <ee nm> --src src/game -o <out.c> <game objects...>
 #
@@ -44,7 +45,8 @@ MMOVE_DEF_RE = re.compile(r"^mmove_t\s+(\w+)\s*=", re.MULTILINE)
 
 # Game sources whose functions never become callbacks, and whose names shadow libc/GCC
 # builtins when redeclared with the placeholder type (q_shared.c is shared with the engine).
-EXCLUDED_OBJECTS = {"q_shared.o"}
+# Matched by the object's name up to its first dot, as CMake names it q_shared.c.o.
+EXCLUDED_OBJECTS = {"q_shared"}
 
 
 def Fnv1a32(name):
@@ -59,7 +61,7 @@ def DefinedGlobals(nm, objects):
     """Maps symbol name -> nm type letter, for the global symbols defined by the objects."""
     symbols = {}
     for obj in objects:
-        if os.path.basename(obj) in EXCLUDED_OBJECTS:
+        if os.path.basename(obj).split(".")[0] in EXCLUDED_OBJECTS:
             continue
         out = subprocess.run([nm, "-g", "--defined-only", obj],
                              check=True, capture_output=True, text=True).stdout
@@ -150,8 +152,8 @@ def main():
 
     text = "\n".join(lines)
 
-    # Unchanged (an edit inside a game function): only bring the timestamp forward, so make
-    # sees the tables as up to date with the objects instead of running this every time.
+    # Unchanged (an edit inside a game function): only bring the timestamp forward, so the
+    # build sees the tables as up to date with the objects instead of running this every time.
     if os.path.exists(args.output):
         with open(args.output, "r") as f:
             if f.read() == text:

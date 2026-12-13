@@ -54,9 +54,9 @@ static menulist_s      s_testQuitSpin;
 #if PS2_QUAKE_PROFILE
 static menuaction_s    s_perfTestAction;
 #endif // PS2_QUAKE_PROFILE
-#if PS2_QUAKE_DEBUG
+#if PS2_QUAKE_PROFILE || PS2_QUAKE_DEBUG
 static menuaction_s    s_mapCycleAction;
-#endif // PS2_QUAKE_DEBUG
+#endif // PS2_QUAKE_PROFILE || PS2_QUAKE_DEBUG
 
 // What the last row picked did, under the menu, for the rows that stay on the page. Empty for none.
 static char s_feedback[MAX_OSPATH + 16]; // Room for "couldn't write " and a path.
@@ -237,12 +237,12 @@ void StartPerfTest(void *)
 }
 #endif // PS2_QUAKE_PROFILE
 
-#if PS2_QUAKE_DEBUG
+#if PS2_QUAKE_PROFILE || PS2_QUAKE_DEBUG
 void StartMapCycle(void *)
 {
     StartTest("ps2_testmaps");
 }
-#endif // PS2_QUAKE_DEBUG
+#endif // PS2_QUAKE_PROFILE || PS2_QUAKE_DEBUG
 
 // ------------------------------------------------------------------------------------------------
 // Page
@@ -314,10 +314,10 @@ void Init()
     AddAction(s_perfTestAction, y += 10, "start perf test",
               "play the attract demos with the frame log on, then quit", StartPerfTest);
 #endif // PS2_QUAKE_PROFILE
-#if PS2_QUAKE_DEBUG
+#if PS2_QUAKE_PROFILE || PS2_QUAKE_DEBUG
     AddAction(s_mapCycleAction, y += 10, "start map cycle",
               "load all 39 maps, logging what each one takes, then quit", StartMapCycle);
-#endif // PS2_QUAKE_DEBUG
+#endif // PS2_QUAKE_PROFILE || PS2_QUAKE_DEBUG
 
     s_feedbackY = s_menu.y + y + 20;
 }

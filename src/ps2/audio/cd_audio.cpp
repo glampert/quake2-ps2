@@ -3,7 +3,7 @@
  * Brief: Quake II's CD audio module (client/cdaudio.h), replacing null/cd_null.c. The
  *        soundtrack comes from baseq2/music/trackNN.adp instead of the disc's audio tracks -
  *        NN being the CD track a map asks for through CS_CDTRACK, 02..11 for the stock game -
- *        or, when `make music` hasn't encoded that track, from its trackNN.wav. A MusicStream
+ *        or, when the `music` target hasn't encoded it, from its trackNN.wav. A MusicStream
  *        reads and decodes the file (music_stream.h), and the result goes into the engine's
  *        raw-sample channel - s_rawsamples in client/snd_dma.c, the one the cinematics stream
  *        through - which the mixer lays under the sound effects. It then reaches the SPU2
@@ -68,8 +68,8 @@ using ps2::audio::MusicStream;
 constexpr int kMaxTrack = 99;
 
 // Where a track's music can come from, tried in this order in each search directory: the
-// .adp `make music` encodes, then the plain .wav it encodes from, for whoever hasn't run it.
-// A ripper's capitalised Track02.wav is tried too, as `make music` accepts it: FAT and macOS
+// .adp the `music` target encodes, then the plain .wav it encodes from, for whoever hasn't run
+// it. A ripper's capitalised Track02.wav is tried too, as that target accepts it: FAT and macOS
 // hosts ignore case anyway, but PCSX2 on a case-sensitive host does not.
 constexpr const char * kTrackFiles[] = {
     "%s/music/track%02d.adp",

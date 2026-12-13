@@ -96,10 +96,29 @@ paths:
   copy (a few KB) while a `.bsp` is parsed; every map's live total about +0.6 MB. It is the
   tightest the port has run: anything new held across a load in strip mode needs a cycle.
   `build/baselines/hires-1080i-mapcycle.emulog.txt`.
+- **The `Debug` tag** (2026-12-13): the frame log's two 64 KB buffer halves and the background
+  writer's 16 KB stack (system/appender.h), allocated when `ps2_frame_log` goes on and freed when
+  it goes off, so 144 KB in a perf capture and nothing otherwise; a MapCycle doesn't turn the log
+  on. Release builds without the profiler have none of it.
 - `pics/*` are never freed. A stray key press that opens a menu shows up as extra Tex in a
   cycle (e.g. `pics/inventory.pcx`, 48 KB).
-- Load-time and debug-only sources build `-Os` (`SIZE_OPT_CXX_SRC`), which saves ~9 KB of
-  `.text` for level data.
+- Load-time and debug-only sources build `-Os` (`SIZE_OPT_CXX_SRC` in CMakeLists.txt), which
+  saves ~9 KB of `.text` for level data.
+- **The LTO builds' code is 93 KB larger** (2026-12-13: release `.text` 1435 → 1531 KB, data
+  and bss ~2 KB smaller), from inlining across files; the `-Os` files keep their size
+  optimization. That much less heap for a level. The MapCycle runs in the profiling builds
+  too (since 2026-12-13; it was debug-only, and a `profile_lto` run with it set just played
+  the attract loop), so `profile` against `profile_lto` measures what the larger code costs
+  the worst moment, with release's code size give or take the profiler.
+- **MapCycle, `profile` against `profile_lto` (2026-12-13, `39a5863`, pkz, PCSX2,
+  `build/baselines/cmake-lto-2026-12-13/testmaps-*.emulog.txt`):** both loaded all 39 maps,
+  none timed out. Every map's live total and load peak is +0.09-0.10 MB under LTO, the code's
+  growth and nothing else; the worst moment **30.37 → 30.46 MB** (city3 and strike tie, as they
+  do in both). The per-map FREE moved -0.53 to +0.35 MB with the heap's layout, its lowest
+  0.63 → 0.98 MB (strike); after the pass the arena was 24.79 → 24.34 MB, the top chunk
+  345 → 836 KB. So LTO costs the budget its code size, about 0.1 MB of the 1.5 MB left at the
+  worst moment. The profiling builds' worst moment sits below the debug cycles' 30.41 MB above,
+  their code being smaller.
 
 Reference summaries live in `build/baselines/` (local, untracked): `mapcycle-fbl0` (before
 free-before-load), `mapcycle-fbl1`, `mapcycle-mip0`/`mip1`, `mapcycle-vwep`,

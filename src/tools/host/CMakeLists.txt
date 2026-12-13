@@ -1,7 +1,8 @@
 # ================================================================================================
 # The host command line tools (README.md, "Host tools"): imgdump, unpak, bspinfo, musenc and
-# pakzip, built with the host's own C++ compiler on macOS, Linux or Windows (MSVC). `make tools`
-# drives this project on macOS and Linux. Anywhere else, from the repository root:
+# pakzip, built with the host's own C++ compiler on macOS, Linux or Windows (MSVC). The game's
+# build (CMakeLists.txt at the repository root, cmake/Q2HostTools.cmake) builds this project too,
+# into build/tools/. On its own, e.g. on Windows, from the repository root:
 #
 #   cmake -S src/tools/host -B build/tools
 #   cmake --build build/tools --config Release
@@ -30,7 +31,7 @@ endif()
 set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 
 # The binaries go to the build directory itself, unless the caller names another place (the
-# Makefile does: build/tools/, beside oxide-vcl and symbolize, with this build tree under it).
+# game's build does: build/tools/, beside oxide-vcl and symbolize, with this build tree under it).
 if(NOT CMAKE_RUNTIME_OUTPUT_DIRECTORY)
     set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR})
 endif()
@@ -39,7 +40,7 @@ endif()
 # Warnings
 # ------------------------------------------------------------------------------------------------
 
-# The strict set the game's C++ is held to (EE_CXX_WARNFLAGS in the Makefile), as errors, with
+# The strict set the game's C++ is held to (Q2_CXX_WARNFLAGS in cmake/Q2Config.cmake), as errors, with
 # -Wpedantic added, since MSVC builds these too and has none of the GNU extensions. Without
 # -Wdouble-promotion: it guards the EE's missing double hardware, and the tools do their signal
 # math in double. MSVC gets /W4. To get past a warning a newer compiler adds, configure with

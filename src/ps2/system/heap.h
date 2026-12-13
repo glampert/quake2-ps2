@@ -32,6 +32,7 @@ enum class MemTag : size_t
     Pack,      // Compressed game packs (fs/pkz_pack.cpp): directory tables, restart points, inflate buffers.
     Aio,       // The background loader (fs/async_io.cpp): its inflate workspace, staging buffers, the read-ahead ring.
     HiRes,     // Strip mode (renderer/hi_res.cpp): its ZBUF fixup lists, and the replayed frame's chain copied for a .bsp load.
+    Debug,     // Debug and profiling tools: the frame log's buffers and the background writer's stack (system/appender.h).
 
     TagCount,  // Number of entries in this enum. Internal use only.
 };

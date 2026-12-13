@@ -92,6 +92,8 @@ def StageFiles(repoRoot, gameData, staging, uncompressedPaks=False):
         ignored = ["pak0"] if omitPak0 and directory == gameData and "pak0" in names else []
         if directory == gameData:
             ignored.extend(name for name in names if name in omittedPacks)
+            # A frame log a PCSX2 run left behind: a run from the stick writes its own.
+            ignored.extend(name for name in names if name == "frame_log.qflg")
         if directory == musicDirectory or musicDirectory in directory.parents:
             # A track's .adp, or its .wav when it has no .adp: the game plays the .wav then.
             lowerNames = {name.lower() for name in names}

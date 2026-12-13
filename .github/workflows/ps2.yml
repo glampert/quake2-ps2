@@ -1,5 +1,5 @@
-# Builds the game on Linux the way `make` and `make release` build it on a development
-# machine: both ELFs, and with them oxide-vcl, the VU microprograms and the host tools. It runs
+# Builds the game on Linux the way the CMake presets build it on a development machine: every
+# config's ELF, and with them oxide-vcl, the VU microprograms and the host tools. It runs
 # inside ghcr.io/ps2dev/ps2sdk, the ps2dev project's Alpine image of the EE, IOP and dvp
 # toolchains (dvp-as included) and the PS2SDK. The image is pinned by digest, so a new
 # upstream toolchain or SDK can't change the result unannounced. .claude/rules/ci.md has how to
@@ -31,7 +31,7 @@ permissions:
 
 jobs:
   build:
-    name: Debug and release, ps2sdk image (Alpine)
+    name: Every config, ps2sdk image (Alpine)
     # x64 on purpose: the runner can only run JavaScript actions (checkout) inside an Alpine
     # container on an x64 machine.
     runs-on: ubuntu-latest
@@ -39,11 +39,12 @@ jobs:
     # 15.2.0, binutils 2.45.1, newlib 4.6.0, openvcl 0.4.0, on Alpine 3.24.
     container: ghcr.io/ps2dev/ps2sdk@sha256:af7fa0f35aec087c89d033c8063cbc0e68c084e534a8f512827e77df274984d9
     steps:
-      # The image has nothing for the host side of the build: make, the C/C++ compiler the host
-      # tools are built with, CMake, and Python 3 for the build scripts. git goes in before
-      # checkout, which would otherwise download a tarball with no submodules in it.
+      # The image has nothing for the host side of the build: CMake and Ninja (Alpine's samurai,
+      # which installs as ninja too), the C/C++ compiler the host tools are built with, and
+      # Python 3 for the build scripts. git goes in before checkout, which would otherwise
+      # download a tarball with no submodules in it.
       - name: Install the host build tools
-        run: apk add --no-cache build-base cmake python3 git rustup
+        run: apk add --no-cache build-base cmake samurai python3 git rustup
       # Rust for oxide-vusl, the VUSL compiler (src/tools/oxide-vcl), which needs a recent stable
       # release (edition 2024): Alpine's rustup installs one for the musl host, and its bin
       # directory goes on PATH for the steps after this one. oxide-vcl has no crate
@@ -55,14 +56,22 @@ jobs:
       - uses: actions/checkout@v5
         with:
           submodules: recursive
+      # One tree per preset, under build/<preset>/. The first build makes oxide-vusl and the
+      # host tools in build/tools/, which the others reuse. The disc builds' plain presets
+      # make the ELF alone: their -image presets would also make a disc image, out of game
+      # data that CI hasn't got.
       - name: Build debug
-        run: make -j"$(nproc)"
-      # Reuses oxide-vcl, the VU microprograms and the host tools the debug build made.
+        run: cmake --workflow --preset debug
       - name: Build release
-        run: make release -j"$(nproc)"
-      # The disc builds (PS2_QUAKE_ISO), the ELFs alone: `make iso` would also make the disc
-      # image, out of game data that CI hasn't got.
+        run: cmake --workflow --preset release
+      - name: Build profile
+        run: cmake --workflow --preset profile
+      - name: Build profile_lto
+        run: cmake --workflow --preset profile_lto
+      - name: Build release_lto
+        run: cmake --workflow --preset release_lto
       - name: Build the disc builds
         run: |
-          make BUILD=iso_debug -j"$(nproc)"
-          make BUILD=iso_release -j"$(nproc)"
+          for preset in iso_debug iso_release iso_release_lto iso_profile iso_profile_lto; do
+            cmake --workflow --preset "$preset"
+          done

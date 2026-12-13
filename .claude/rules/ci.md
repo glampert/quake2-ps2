@@ -5,9 +5,9 @@ paths:
 
 # CI (GitHub Actions)
 
-- **`ps2.yml`** runs `make`, then `make release`, then the disc builds' ELFs
-  (`make BUILD=iso_debug`, `make BUILD=iso_release`: no image, as CI has no game data), on
-  Linux inside the ps2dev project's
+- **`ps2.yml`** runs `cmake --workflow --preset` for all ten presets (debug, release, profile,
+  profile_lto, release_lto, then the five disc builds' ELFs: no image, as CI has no game data),
+  on Linux inside the ps2dev project's
   `ghcr.io/ps2dev/ps2sdk` image, for every push or PR that changes more than the docs or
   editor settings. So it also builds oxide-vusl (from `src/tools/oxide-vcl`, with cargo), the
   VU programs and their headers, and the host tools. It is a compile check and keeps no ELF: releases are packaged from local builds
@@ -16,20 +16,24 @@ paths:
   headers they share with the game change. It keeps the Windows `.exe` files as an artifact.
 - The two jobs see different hosts. `tools.yml` gets whatever GCC `ubuntu-latest` ships, on
   glibc with `_FORTIFY_SOURCE` (see [backend-cpp.md](backend-cpp.md)). The label moves from
-  Ubuntu 24.04 to 26.04 between 2026-10-19 and 11-19. `ps2.yml` gets the GCC and make of the
-  Alpine release under the pinned image, on musl, where the Mac has make 3.81. Linux file
-  names are case-sensitive and this Mac's APFS volume isn't, so an include or Makefile path in
-  the wrong case builds locally and fails CI.
-- The first `ps2.yml` run (2026-10-19, `0e1e997`) passed in 82 s: 14 s to pull the image,
-  38 s for the debug build, 14 s for the release one. Host tools and vclpp built warning-free
-  under the image's GCC 15.2.
+  Ubuntu 24.04 to 26.04 between 2026-10-19 and 11-19. `ps2.yml` gets the GCC of the
+  Alpine release under the pinned image, on musl, with Alpine's CMake and samurai as its Ninja
+  (`apk add samurai`, which installs `/usr/bin/ninja`; samurai 1.2-r8 in the pinned image's
+  Alpine 3.24, 2026-12-13). Linux file names are case-sensitive and this Mac's APFS volume
+  isn't, so an include or CMakeLists.txt path in the wrong case builds locally and fails CI.
+- The first `ps2.yml` run (2026-10-19, `0e1e997`, still the Makefile) passed in 82 s: 14 s to
+  pull the image, 38 s for the debug build, 14 s for the release one. Host tools and vclpp
+  built warning-free under the image's GCC 15.2.
+- The first CMake run (2026-12-13, `230ff81` on the `cmake` branch, all ten presets) passed
+  warning-free in 10 min: debug 105 s (with oxide-vusl and the host tools), then 47-54 s for
+  each other preset, the LTO ones included, and 252 s for the five disc builds.
 
 ## The ps2sdk image
 
 - Alpine, with the EE, IOP and dvp toolchains (openvcl and masp included) and the PS2SDK
-  under `/usr/local/ps2dev`. Its environment sets `PS2DEV`, `PS2SDK` and `PATH`, and the
-  Makefile's `?=` defaults yield to them. It has nothing for the host side: the job adds
-  `build-base cmake python3 git rustup` with apk, then installs Rust (below). `ghcr.io/ps2dev/ps2dev` is the same plus
+  under `/usr/local/ps2dev`. Its environment sets `PS2DEV`, `PS2SDK` and `PATH`, which the
+  toolchain file (`cmake/toolchains/ps2-ee.cmake`) reads. It has nothing for the host side: the
+  job adds `build-base cmake samurai python3 git rustup` with apk, then installs Rust (below). `ghcr.io/ps2dev/ps2dev` is the same plus
   ps2sdk-ports, gsKit and ps2-packer (290 MB compressed, against 195), none of which the game
   links.
 - **Pinned by digest** (the multi-arch index), not `:latest`, so a new upstream GCC or SDK
@@ -70,9 +74,9 @@ paths:
 - **`stable` is not pinned**, unlike the image: a new Rust release reaches CI unannounced. It
   changes how oxide-vcl is built, not what it generates. If a release ever breaks the build,
   pin it with `--default-toolchain 1.NN`.
-- The Makefile builds oxide-vusl into `build/tools/oxide-vcl/` (cargo's `--target-dir`), once
-  for both configs: `make release` reuses the debug run's, and the VU programs and headers in
-  `build/vu/` with it.
+- The build makes oxide-vusl in `build/tools/oxide-vcl/` (cargo's `--target-dir`) once, on the
+  first preset, and the others reuse it, as they reuse the host tools in `build/tools/`. Each
+  tree compiles its own VU programs (seconds).
 
 ## Checking a Linux build without Docker
 
@@ -81,17 +85,17 @@ sample makefiles) build fine with the local toolchain while its versions match t
 
 1. Download the amd64 layers through the registry, as above, and extract
    `usr/local/ps2dev/ps2sdk` from the larger one. Its `bin/bin2c` is a musl ELF, so copy the
-   local one over it. Diff its `samples/Makefile.*` against the local ones before using it.
+   local one over it.
 2. Make a case-sensitive volume: `hdiutil create -size 3g -fs 'Case-sensitive APFS' -type
    SPARSE -volname Q2CS <scratch>/q2cs`, then
    `hdiutil attach -nobrowse -mountpoint <scratch>/q2cs_mnt <scratch>/q2cs.sparseimage`.
 3. Put the SDK on it, clone the repo onto it with `--recursive`, and run
-   `make PS2SDK=<sdk>` and `make release PS2SDK=<sdk>`. Check the exit status. Finish with
+   `PS2SDK=<sdk> cmake --workflow --preset debug` (and `release`). Check the exit status. A tree
+   caches `PS2SDK` at its first configure, so use fresh trees there. Finish with
    `hdiutil detach <scratch>/q2cs_mnt`.
 
 On 2026-10-19 HEAD built this way in both configs, with no compiler warnings, against the
-2026-10-13 SDK and against v2.0.0's. It can't check the Linux binaries themselves, musl or
-make 4.4. For Alpine's GCC 15 warnings, the `-mabi=64` stand-in in backend-cpp.md found
+2026-10-13 SDK and against v2.0.0's. It can't check the Linux binaries themselves or musl. For Alpine's GCC 15 warnings, the `-mabi=64` stand-in in backend-cpp.md found
 nothing in the host tools or vclpp.
 
 ## Traps

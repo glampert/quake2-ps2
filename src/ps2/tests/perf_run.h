@@ -32,10 +32,11 @@ void RegisterPerfTestCvar();
 // off the on-screen debug panels (1.80ms a frame, and the frame log records
 // everything they show), drops whatever the startup left running, plays each
 // attract loop demo once, ends the frame log cleanly, puts developer and the
-// panels back as they were (the frame log goes off), and quits. The emulator log
-// then holds one complete capture, terminated by an "FLOG#end" row so a truncated
-// one is recognisable. With "ps2_test_quit 0" it stays up instead, and can be
-// armed again (test_quit.h); a second run appends to the same frame log.
+// panels back as they were (the frame log goes off), and quits. <gamedir>/frame_log.qflg
+// then holds one complete capture, terminated by an End record ("FLOG#end" once
+// decoded) so a truncated one is recognisable. With "ps2_test_quit 0" it stays up
+// instead, and can be armed again (test_quit.h); a second run appends to the same
+// frame log.
 //
 // "2" is the GPU sampler's run (GPU sampler builds only, cmd_buffer.h): the two demos three times
 // in one boot, pipelined, then with ps2_gs_serial 1, then serial with ps2_gs_nofill 1, each pass

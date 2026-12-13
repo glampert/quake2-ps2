@@ -1056,14 +1056,19 @@ void PS2_EndFrame()
     // fullscreen console Quake forces while disconnected (its batch programs
     // its own z-test). rs::EndFrame() then sends any remaining 2D and flips.
     ps2::test::DrawRotatingCube();
+#endif // PS2_QUAKE_DEBUG
 
+#if PS2_QUAKE_DEBUG || PS2_QUAKE_PROFILE
     // Memory smoke test (cvar "ps2_testmaps 1"): loads every stock map in unit
     // order and logs what each one costs. Draws nothing - it only queues console
     // commands - but it lives here because this is the one place guaranteed to
     // be reached once per frame. The save game test can't: it reads the save device,
-    // under the save notice, which draws a frame of its own (see main.cpp).
+    // under the save notice, which draws a frame of its own (see main.cpp). In the
+    // profile builds too, so the optimized code's memory can be measured.
     ps2::test::RunMapCycle();
+#endif // PS2_QUAKE_DEBUG || PS2_QUAKE_PROFILE
 
+#if PS2_QUAKE_DEBUG
     // Background loader test (cvar "ps2_testaio 1"): reads a fixed file list through the loader
     // and through FS_LoadFile and compares them. Here for the same reason as the map cycle.
     ps2::test::RunAioTest();

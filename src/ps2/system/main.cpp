@@ -73,10 +73,9 @@ int main(int argc, char ** argv)
             Qcommon_Frame(frametime);
         }
 
-        // Deliberately outside the scope above: the dump is tens of milliseconds
-        // of stdout and must not land in the timings it is reporting. The frame
-        // it stretches is dropped rather than logged (see FrameLogFlush).
-        ps2::debug::FrameLogFlush();
+        // Outside the scope above, with the frame's work done: starts a frame-log flush when
+        // one is due. The write itself happens on the background writer's thread.
+        ps2::debug::FrameLogUpdate();
 
 #if PS2_QUAKE_DEBUG
         // Save game test (cvar "ps2_testsaves 1", or 2 to include the memory card): saves,

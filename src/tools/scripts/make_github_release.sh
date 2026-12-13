@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 #
-# Builds the GitHub release packages from a clean tree: `make clean`, then
-# `make`, `make release` and the disc builds' ELFs (`make BUILD=iso_debug`,
-# `make BUILD=iso_release`), then github_rel_<version>/ at the repo root with
-# one folder and one zip per config:
+# Builds the GitHub release packages from clean trees: the debug, release,
+# iso_debug and iso_release CMake presets, each from an empty build/<preset>/
+# (the disc builds' ELFs alone, not their images), then github_rel_<version>/
+# at the repo root with one folder and one zip per config:
 #
 #   q2ps2_<config>_<version>/
 #     quake2.elf
@@ -88,17 +88,13 @@ if ! git diff --quiet HEAD -- baseq2/config.cfg; then
     echo "warning: baseq2/config.cfg differs from HEAD; the packages ship the committed one." >&2
 fi
 
-echo "==> make clean"
-make clean
-echo "==> make (debug)"
-make || die "debug build failed"
-echo "==> make release"
-make release || die "release build failed"
-# The ELFs alone: `make iso`/`make iso_dbg` would also make an image from the repo's baseq2/.
-echo "==> make BUILD=iso_debug (disc build, debug)"
-make BUILD=iso_debug || die "debug disc build failed"
-echo "==> make BUILD=iso_release (disc build, release)"
-make BUILD=iso_release || die "release disc build failed"
+# Each preset from an empty tree. The disc builds' plain presets make the ELF alone: their
+# -image presets would also make an image from the repo's baseq2/.
+for preset in debug release iso_debug iso_release; do
+    echo "==> cmake --workflow --preset $preset"
+    rm -rf "build/$preset"
+    cmake --workflow --preset "$preset" || die "the $preset build failed"
+done
 
 elfs=(quake2.elf)
 [ "$unstripped" -eq 0 ] || elfs+=(quake2_unstripped.elf)

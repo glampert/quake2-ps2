@@ -1,54 +1,49 @@
 #!/usr/bin/env python3
-"""Generate compile_commands.json for IntelliSense / clangd from the Makefile.
+"""Write the repository's compile_commands.json for IntelliSense / clangd.
 
-Usage (see the `compiledb` target in the Makefile):
-    make -Bnk | python3 src/tools/scripts/gen_compile_commands.py
+Usage, from the repository root (or `cmake --build build/debug --target compiledb`):
+    python3 src/tools/scripts/gen_compile_commands.py
 
-Reads a `make --dry-run` transcript on stdin, extracts every EE compiler
-invocation that compiles a single source (`... -c <src> -o <obj>`), and writes a
-compile database to compile_commands.json in the current directory. This keeps
-editor tooling in exact sync with the real per-file C/C++ flags (standards,
--isystem, warning set) without needing `bear` or `compiledb` installed.
+CMake writes a compile database into every build tree (CMAKE_EXPORT_COMPILE_COMMANDS, set by
+the presets), with the exact per-file flags. This merges two of them into the one at the
+repository root, where the editor looks: the debug build's, then the disc debug build's
+entries for the sources under src/ only it compiles (ps2/fs/cdvd_device.cpp); its generated
+files duplicate the debug build's. A tree that hasn't been configured yet is configured first
+(`cmake --preset`), which is enough: the database is written at configure time.
+
+The VU programs' generated headers (<build>/vu/*.vusl.h) only exist after a build, so build
+the debug preset once for the renderer sources to resolve them.
 """
 
 import json
 import os
-import shlex
+import subprocess
 import sys
+
+PRESETS = ["debug", "iso_debug"]
 
 
 def main() -> int:
-    root = os.getcwd()
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
     entries = []
     seen = set()
 
-    for line in sys.stdin:
-        line = line.strip()
-        if " -c " not in line or "mips64r5900el-ps2-elf-g" not in line:
-            continue
-        try:
-            tokens = shlex.split(line)
-        except ValueError:
-            continue
+    src_dir = os.path.join(root, "src") + os.sep
+    for index, preset in enumerate(PRESETS):
+        database = os.path.join(root, "build", preset, "compile_commands.json")
+        if not os.path.exists(database):
+            print(f"gen_compile_commands: configuring the {preset} preset", file=sys.stderr)
+            subprocess.run(["cmake", "--preset", preset], cwd=root, check=True,
+                           stdout=subprocess.DEVNULL)
+        with open(database, encoding="utf-8") as f:
+            for entry in json.load(f):
+                path = os.path.normpath(os.path.join(entry["directory"], entry["file"]))
+                if path in seen or (index > 0 and not path.startswith(src_dir)):
+                    continue
+                seen.add(path)
+                entries.append(entry)
 
-        src = None
-        for i, tok in enumerate(tokens):
-            if tok == "-c" and i + 1 < len(tokens):
-                src = tokens[i + 1]
-                break
-        if not src or not src.endswith((".c", ".cpp", ".cc")):
-            continue
-        if src in seen:
-            continue
-        seen.add(src)
-
-        entries.append({
-            "directory": root,
-            "command": line,
-            "file": os.path.join(root, src),
-        })
-
-    with open("compile_commands.json", "w", encoding="utf-8") as out:
+    with open(os.path.join(root, "compile_commands.json"), "w", encoding="utf-8") as out:
         json.dump(entries, out, indent=2)
         out.write("\n")
 

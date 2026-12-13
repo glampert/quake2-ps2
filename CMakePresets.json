@@ -1,0 +1,53 @@
+{
+  "version": 6,
+  "cmakeMinimumRequired": { "major": 3, "minor": 25, "patch": 0 },
+  "configurePresets": [
+    {"name": "base", "hidden": true, "generator": "Ninja", "binaryDir": "${sourceDir}/build/${presetName}", "toolchainFile": "${sourceDir}/cmake/toolchains/ps2-ee.cmake", "cacheVariables": {"CMAKE_EXPORT_COMPILE_COMMANDS": "ON"}},
+    {"name": "lto", "hidden": true, "cacheVariables": {"Q2_LTO": "ON"}},
+    {"name": "iso", "hidden": true, "cacheVariables": {"Q2_ISO": "ON"}},
+    {"name": "debug", "displayName": "Debug (-O2, asserts, debug tools)", "inherits": ["base"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}},
+    {"name": "release", "displayName": "Release (-O3, no debug tools)", "inherits": ["base"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}},
+    {"name": "profile", "displayName": "Profile (release + profiler and frame log)", "inherits": ["base"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Profile"}},
+    {"name": "profile_lto", "displayName": "Profile + LTO", "inherits": ["base", "lto"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Profile"}},
+    {"name": "release_lto", "displayName": "Release + LTO", "inherits": ["base", "lto"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}},
+    {"name": "iso_debug", "displayName": "Disc: debug", "inherits": ["base", "iso"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Debug"}},
+    {"name": "iso_release", "displayName": "Disc: release", "inherits": ["base", "iso"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}},
+    {"name": "iso_release_lto", "displayName": "Disc: release + LTO", "inherits": ["base", "lto", "iso"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Release"}},
+    {"name": "iso_profile", "displayName": "Disc: profile", "inherits": ["base", "iso"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Profile"}},
+    {"name": "iso_profile_lto", "displayName": "Disc: profile + LTO", "inherits": ["base", "lto", "iso"], "cacheVariables": {"CMAKE_BUILD_TYPE": "Profile"}}
+  ],
+  "buildPresets": [
+    {"name": "debug", "configurePreset": "debug"},
+    {"name": "release", "configurePreset": "release"},
+    {"name": "profile", "configurePreset": "profile"},
+    {"name": "profile_lto", "configurePreset": "profile_lto"},
+    {"name": "release_lto", "configurePreset": "release_lto"},
+    {"name": "iso_debug", "configurePreset": "iso_debug"},
+    {"name": "iso_release", "configurePreset": "iso_release"},
+    {"name": "iso_release_lto", "configurePreset": "iso_release_lto"},
+    {"name": "iso_profile", "configurePreset": "iso_profile"},
+    {"name": "iso_profile_lto", "configurePreset": "iso_profile_lto"},
+    {"name": "iso_debug-image", "configurePreset": "iso_debug", "targets": ["all", "iso"]},
+    {"name": "iso_release-image", "configurePreset": "iso_release", "targets": ["all", "iso"]},
+    {"name": "iso_release_lto-image", "configurePreset": "iso_release_lto", "targets": ["all", "iso"]},
+    {"name": "iso_profile-image", "configurePreset": "iso_profile", "targets": ["all", "iso"]},
+    {"name": "iso_profile_lto-image", "configurePreset": "iso_profile_lto", "targets": ["all", "iso"]}
+  ],
+  "workflowPresets": [
+    {"name": "debug", "steps": [{"type": "configure", "name": "debug"}, {"type": "build", "name": "debug"}]},
+    {"name": "release", "steps": [{"type": "configure", "name": "release"}, {"type": "build", "name": "release"}]},
+    {"name": "profile", "steps": [{"type": "configure", "name": "profile"}, {"type": "build", "name": "profile"}]},
+    {"name": "profile_lto", "steps": [{"type": "configure", "name": "profile_lto"}, {"type": "build", "name": "profile_lto"}]},
+    {"name": "release_lto", "steps": [{"type": "configure", "name": "release_lto"}, {"type": "build", "name": "release_lto"}]},
+    {"name": "iso_debug", "steps": [{"type": "configure", "name": "iso_debug"}, {"type": "build", "name": "iso_debug"}]},
+    {"name": "iso_release", "steps": [{"type": "configure", "name": "iso_release"}, {"type": "build", "name": "iso_release"}]},
+    {"name": "iso_release_lto", "steps": [{"type": "configure", "name": "iso_release_lto"}, {"type": "build", "name": "iso_release_lto"}]},
+    {"name": "iso_profile", "steps": [{"type": "configure", "name": "iso_profile"}, {"type": "build", "name": "iso_profile"}]},
+    {"name": "iso_profile_lto", "steps": [{"type": "configure", "name": "iso_profile_lto"}, {"type": "build", "name": "iso_profile_lto"}]},
+    {"name": "iso_debug-image", "steps": [{"type": "configure", "name": "iso_debug"}, {"type": "build", "name": "iso_debug-image"}]},
+    {"name": "iso_release-image", "steps": [{"type": "configure", "name": "iso_release"}, {"type": "build", "name": "iso_release-image"}]},
+    {"name": "iso_release_lto-image", "steps": [{"type": "configure", "name": "iso_release_lto"}, {"type": "build", "name": "iso_release_lto-image"}]},
+    {"name": "iso_profile-image", "steps": [{"type": "configure", "name": "iso_profile"}, {"type": "build", "name": "iso_profile-image"}]},
+    {"name": "iso_profile_lto-image", "steps": [{"type": "configure", "name": "iso_profile_lto"}, {"type": "build", "name": "iso_profile_lto-image"}]}
+  ]
+}

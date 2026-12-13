@@ -497,6 +497,25 @@ paths:
   a console capture (`iso_profile` against `iso_profile_lto`, or the USB/HDD `profile` pair) is
   what decides whether `release_lto` ships: the larger code could cost I-cache misses that PCSX2
   can't show.
+- **LTO on the console (2026-12-13, NTSC forced, `profile` and `profile_lto` at `4e8080a`, one
+  run each from USB and from HDD, `build/baselines/profile_lto/`):** the CPU columns move the
+  same on both drives, so they are the code, not the run: TexChains -7.0/-6.5% (USB/HDD),
+  EntCull -20%, SndMix -14%, ClScene -4.8/-4.0%, World -2.1/-1.5%, View -1.2/-0.7%; slower
+  EntShadow +7%, EntGeom +1.1/+1.8%, BspWalk +1.0/+1.6%. GsWait unchanged (-0.7/+5.2%, ~0.6 ms).
+  Work per 3D frame without the I/O columns (Frame - VSync - GsWait - FsIo - Input - Cinematic,
+  past each map's first 30 frames): base2 -2.1/-2.0%, waste2 -1.2/-1.5%; the cinematics' rest
+  -4.4 to -6.7% (the `Cinematic` decode itself +0.7%). PCSX2 said -1.7% on the demos: the larger
+  code cost no I-cache regression that a console shows. The raw totals disagree between the
+  drives (USB waste2 +4.2%, HDD -2.4%) through the I/O-bound columns alone: Input +81% on USB
+  and -16% on HDD (the keyboard poll behind the drive's reads), FsIo, Server and ClParse on USB.
+  So compare console captures on CPU columns; a single run's I/O columns are noise.
+- **On the console the frame log's flushes drop frames** (found in the LTO captures above):
+  every dropped steady demo frame, USB 12/18 and HDD 31/28 (profile/LTO), lies 1-9 frames from a
+  row with `logFlush` (the background writer, `system/appender.h`, since `e4e3d18`), at 50-390 ms
+  that no column holds; a flush comes every ~116 frames. PCSX2 shows none. So until that is
+  fixed, console drop counts measure the log, not the build: the 2026-11-16 NTSC HDD capture,
+  logged as text before it, had 2. Not yet traced (the writer thread's priority, or its fileXio
+  write holding an RPC the main thread waits on, are the suspects).
 - LTO needed two of id's declarations fixed (`infantry_die`, `SP_info_player_intermission`:
   `-Wlto-type-mismatch`, harmless), and the generated save tables compiled without `-flto`
   (their placeholder declarations). A Debug + LTO scratch build passed `ps2_testsaves 1`, and

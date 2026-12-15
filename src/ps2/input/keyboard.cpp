@@ -15,6 +15,7 @@
 
 #include "ps2/input/keyboard.h"
 #include "ps2/fs/async_io.h"
+#include "ps2/system/appender.h" // BackgroundWriterBusy
 #include "ps2/system/iop_boot.h"
 #include "ps2/common.h"
 
@@ -263,8 +264,10 @@ void Keyboard::Update()
         // while the loader has a request out waits for it to land, and over USB on a console that
         // stalled this frame by ~300 ms, every 640 ms (the music reader of the time). The driver
         // keeps the keys queued, so they are picked up the frame the read is done; checked per
-        // read, since each one sleeps and lets the loader start.
-        if (aio::Pending())
+        // read, since each one sleeps and lets the loader start. The frame log's flushes go through
+        // that file client too (system/appender.h), and a poll made during one waited out the
+        // rest of it: 30-320 ms on a console, an HDD flush's metadata sync alone ~120 ms.
+        if (aio::Pending() || sys::BackgroundWriterBusy())
         {
             break;
         }

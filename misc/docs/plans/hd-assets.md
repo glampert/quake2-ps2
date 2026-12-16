@@ -24,6 +24,9 @@ REFs that data into DMA chains. The plan also keeps:
 
 - `textures/` holds 2291 TGAs, 716 MB uncompressed, at 4× the originals. Most are 256² (24- and
   32-bit), then 128² and 512²; ten are 1024². It has no `env/` (sky) and no `pics/`.
+- The skyboxes in HD mode come from pak0 instead: it ships every sky twice. The `env/*.pcx`
+  faces are what `sky.cpp:446` loads today. The 60 `env/*.tga` files are 256² at 24-bit, six
+  faces for each of the 10 skies (`unit1_`-`unit9_`, `space1`).
 - The models pack has 43 new `tris.md2`, for weapons, items and objects only. View weapons have
   2-4× the geometry: v_machn is 395 KB, v_bfg 338 KB.
 - Monsters keep their geometry and get new **JPG** skins; others get TGA or PNG skins. The new
@@ -183,6 +186,22 @@ Document it in README "Frame chain", `performance.md` and `memory-budget.md`.
 - Non-POT skins are resampled to POT (ST scale 1). Tiling non-POT walls are resampled as today.
 - Every output runs the target's validator.
 
+**Sky cook** (`env/<sky><face>.tga` from pak0 → `env/<sky><face>.gtb`):
+
+- Base tier only, at the TGA's full 256². A sky is always on screen whole, so there is nothing
+  to stream.
+- **One palette for all six faces of a sky.** Per-face palettes would quantize a face's edge
+  differently from its neighbour's, and the cube's seams would show.
+- PSMT8 by default, so its VRAM and EE cost matches today's PCX faces (6 × 64 KB). Sky
+  gradients are where 256 colours band the most:
+  - the report gives each sky's error;
+  - the policy can pick PSMCT16 per sky (128 KB a face) if a console look says the banding
+    shows, priced against the VRAM heap.
+- No mips, as today. Half-size faces, which `ps2_skymip` or a rotating sky ask for
+  (`tex::SetSkyDownsample`), come from a bake-time variant (`.gtb` at 128²) in HD mode, not a
+  runtime downsample, since `DownsampleIndexed2x` is classic-only.
+- A sky whose six TGAs aren't all present keeps the classic PCX faces.
+
 **Model cook.** Baked MD2 packets (Phase 5's format) for every MD2 the pack replaces, plus
 optional classic ones.
 
@@ -253,6 +272,15 @@ optional classic ones.
   texture with a stale buffer.
 - Check CLD=2 on a console; PCSX2 doesn't charge CLUT loads.
 - Sort draws by texture as now.
+
+**Sky.** `sky.cpp`'s face loader (`env/%s%s.pcx`, line 446) asks for the sibling `.gtb` first
+in HD mode and falls back to the PCX set; a sky never mixes the two.
+
+- The half-texel inset (`sky.cpp:369`) reads `face.width`, which is the baked size, so it
+  stays right.
+- Sky faces sample unlit, with no intensity, the same usage as today.
+- Gate: screenshots of base1's and space's skies against the PCX faces, with the seams
+  checked.
 
 **Gamma and intensity.**
 
@@ -361,6 +389,7 @@ optional classic ones.
 - **Submission:** `src/ps2/renderer/cmd_buffer.{h,cpp}`, `render_system.{h,cpp}`, `view.cpp`,
   `md2.cpp`, `sky.cpp`, `gs.cpp` (UploadTexture, MakeTex0), `vram.{h,cpp}` (pins), and
   `model_load.cpp` (arena sizes, world vertex layout).
+- **Sky:** `sky.cpp` (face loading, `ps2_skymip`).
 - **Textures:** `texture.{h,cpp}` (LoadFromFile, Texture record, StScaleFor), `gamma.cpp`,
   `scrap_atlas.cpp` (stays classic and Palette8-only), new `texture_format.*` and
   `hd_stream.{h,cpp}`, `fs/async_io.*` (ranged reads of stored pkz members).

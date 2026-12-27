@@ -736,6 +736,7 @@ char * bindnames[][2] =
 {
   { "+attack", "attack" },
   { "weapnext", "next weapon" },
+  { "weapprev", "prev weapon" }, // [PS2_QUAKE]: expose both directions on the gamepad.
   { "+forward", "walk forward" },
   { "+back", "backpedal" },
   { "+left", "turn left" },
@@ -785,6 +786,7 @@ static const char * M_GamepadKeyName(int keynum)
 static menuframework_s s_keys_menu;
 static menuaction_s s_keys_attack_action;
 static menuaction_s s_keys_change_weapon_action;
+static menuaction_s s_keys_prev_weapon_action; // [PS2_QUAKE]: previous weapon binding.
 static menuaction_s s_keys_walk_forward_action;
 static menuaction_s s_keys_backpedal_action;
 static menuaction_s s_keys_turn_left_action;
@@ -932,6 +934,15 @@ static void Keys_MenuInit(void)
     s_keys_change_weapon_action.generic.ownerdraw = DrawKeyBindingFunc;
     s_keys_change_weapon_action.generic.localdata[0] = ++i;
     s_keys_change_weapon_action.generic.name = bindnames[s_keys_change_weapon_action.generic.localdata[0]][1];
+
+    // [PS2_QUAKE]: previous weapon uses the same remapping flow as next weapon.
+    s_keys_prev_weapon_action.generic.type = MTYPE_ACTION;
+    s_keys_prev_weapon_action.generic.flags = QMF_GRAYED;
+    s_keys_prev_weapon_action.generic.x = 0;
+    s_keys_prev_weapon_action.generic.y = y += 9;
+    s_keys_prev_weapon_action.generic.ownerdraw = DrawKeyBindingFunc;
+    s_keys_prev_weapon_action.generic.localdata[0] = ++i;
+    s_keys_prev_weapon_action.generic.name = bindnames[s_keys_prev_weapon_action.generic.localdata[0]][1];
 
     s_keys_walk_forward_action.generic.type = MTYPE_ACTION;
     s_keys_walk_forward_action.generic.flags = QMF_GRAYED;
@@ -1105,6 +1116,7 @@ static void Keys_MenuInit(void)
 
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_attack_action);
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_change_weapon_action);
+    Menu_AddItem(&s_keys_menu, (void *)&s_keys_prev_weapon_action); // [PS2_QUAKE]
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_walk_forward_action);
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_backpedal_action);
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_turn_left_action);

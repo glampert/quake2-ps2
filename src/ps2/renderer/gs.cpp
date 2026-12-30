@@ -876,6 +876,10 @@ void EmitBegin2D(GifWriter & w, const DrawContext ctx)
 
     w.DisableTests(Index(ctx), detail::g_state.zbuffer);
     w.SetRegister(ContextReg(GS_REG_ZBUF, ctx), MakeZBuf(false));
+
+    // A lightmap or additive 3D batch may have left a different ALPHA equation.
+    // All translucent 2D fills use ordinary source-alpha blending.
+    w.SetRegister(ContextReg(GS_REG_ALPHA, ctx), MakeAlphaBlend(BlendMode::Blend));
 }
 
 void EmitEnd2D(GifWriter & w, const DrawContext ctx)

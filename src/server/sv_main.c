@@ -55,6 +55,137 @@ or unwillingly.  This is NOT called if the entire server is quiting
 or crashing.
 =====================
 */
+// Local split-screen uses the normal game API with a socketless second client.
+// Both cvars remain valid until engine shutdown. Avoid repeatedly walking
+// Cvar_FindVar's linked list in the solo renderer/input/audio hot paths.
+static cvar_t *sv_split_mode;
+static cvar_t *sv_coop_mode;
+qboolean SV_LocalCoopEnabled(void)
+{
+    return sv_split_mode && sv_split_mode->value != 0 && dedicated && !dedicated->value &&
+           sv_coop_mode && sv_coop_mode->value != 0 && maxclients && maxclients->value == 2;
+}
+// Use the allocated local-coop mode and actual menu depth, never a generic
+// maxclients > 1 test (which would incorrectly pause network multiplayer).
+qboolean SV_LocalCoopPaused(void)
+{
+    extern qboolean M_LocalCoopMenuOpen(void);
+    return svs.local_coop && sv.state == ss_game &&
+           ((sv_paused && sv_paused->value) || M_LocalCoopMenuOpen());
+}
+
+qboolean SV_LocalCoopActive(void)
+{
+    return svs.local_coop && SV_LocalCoopEnabled() && svs.client_capacity == 2 && sv.state == ss_game && svs.clients &&
+           svs.clients[0].state == cs_spawned && svs.clients[1].state == cs_spawned &&
+           svs.clients[1].edict && svs.clients[1].edict->inuse;
+}
+qboolean SV_LocalCoopState(player_state_t *out, byte *areas)
+{
+    vec3_t eye;
+    int i, leaf;
+    if (!SV_LocalCoopActive()) return false;
+    if (!out) return false;
+    *out = svs.clients[1].edict->client->ps;
+    if (!areas) return true; // Audio needs the listener state, not the area bitmap.
+    memset(areas, 0, MAX_MAP_AREAS / 8);
+    for (i=0;i<3;i++) eye[i] = out->pmove.origin[i]*0.125f + out->viewoffset[i];
+    leaf = CM_PointLeafnum(eye);
+    CM_WriteAreaBits(areas, CM_LeafArea(leaf));
+    return true;
+}
+
+// This local renderer can read the game inventory without round-tripping a
+// second network stream. Keep the game data behind a small read-only bridge.
+qboolean SV_LocalCoopInventory(int *items)
+{
+    extern void G_LocalCoopInventory(int *items);
+    if (!items || !SV_LocalCoopActive()) return false;
+    G_LocalCoopInventory(items);
+    return true;
+}
+int SV_LocalCoopRespawnHint(int player)
+{
+    extern int G_LocalCoopRespawnHint(int player);
+    return SV_LocalCoopActive() ? G_LocalCoopRespawnHint(player) : 0;
+}
+
+
+qboolean SV_LocalCoopLayout(char *out, size_t bytes)
+{
+    if (!out || !bytes || !SV_LocalCoopActive()) return false;
+    strncpy(out, svs.local_coop_layout, bytes - 1);
+    out[bytes - 1] = 0;
+    return true;
+}
+
+void SV_UserinfoChanged(client_t *cl);
+
+void SV_LocalCoopThink(int msec)
+{
+    static int elapsed = 0, lastspawn = -1;
+    static short localAngles[3];
+    client_t *second;
+    player_state_t *ps;
+    usercmd_t cmd;
+    vec3_t angles;
+    unsigned actions;
+    int i;
+    extern unsigned PS2_CoopSecondMove(usercmd_t *, float *, int);
+    if (!SV_LocalCoopEnabled() || !svs.local_coop || svs.client_capacity != 2 || sv.state != ss_game || !svs.clients || svs.clients[0].state != cs_spawned) { elapsed=0; lastspawn=-1; return; }
+    if (lastspawn != svs.spawncount) { elapsed=0; lastspawn=svs.spawncount; }
+    if (SV_LocalCoopPaused()) { elapsed=0; return; }
+    second = &svs.clients[1];
+    if (second->state != cs_spawned) {
+        // ReadGame may reallocate the edict arena; never reuse an old pointer.
+        second->edict = EDICT_NUM(2);
+        if (second->state == cs_free) {
+            netadr_t adr;
+            char userinfo[MAX_INFO_STRING] = "\\name\\Player 2\\skin\\male/grunt\\fov\\90\\hand\\0\\ip\\localhost";
+            memset(&adr, 0, sizeof(adr));
+            // No traffic is transmitted to the virtual channel; its buffer is used by normal game APIs.
+            Netchan_Setup(NS_SERVER, &second->netchan, adr, 0);
+            SZ_Init(&second->datagram, second->datagram_buf, sizeof(second->datagram_buf));
+            second->datagram.allowoverflow = true;
+            if (!ge->ClientConnect(second->edict, userinfo)) { Com_Printf("Split-screen: second player rejected\n"); return; }
+            Com_sprintf(second->userinfo, sizeof(second->userinfo), "%s", userinfo);
+            SV_UserinfoChanged(second);
+        }
+        second->state = cs_spawned;
+        second->commandMsec = 1800;
+        ge->ClientBegin(second->edict);
+        ps=&second->edict->client->ps;
+        for(i=0;i<3;i++) localAngles[i]=ANGLE2SHORT(ps->viewangles[i])-ps->pmove.delta_angles[i];
+        SZ_Clear(&second->netchan.message);
+        SZ_Clear(&second->datagram);
+        Com_Printf("Split-screen: second player spawned\n");
+    }
+    second->lastmessage = svs.realtime;
+    if (SV_LocalCoopPaused()) { elapsed=0; return; }
+    elapsed += msec;
+    if (elapsed < 8) return;
+    if (elapsed > 100) elapsed=100;
+    ps = &second->edict->client->ps;
+    memset(&cmd, 0, sizeof(cmd));
+    // Preserve client-relative angles just as the real network client does.
+    // Teleporters and respawns modify delta_angles; following ps.viewangles
+    // directly would cancel the server-requested camera rotation.
+    for(i=0;i<3;i++) angles[i]=SHORT2ANGLE((short)(localAngles[i]+ps->pmove.delta_angles[i]));
+    actions = PS2_CoopSecondMove(&cmd, angles, elapsed);
+    elapsed=0;
+    if (angles[PITCH] > 180) angles[PITCH] -= 360;
+    if (angles[PITCH] > 89) angles[PITCH] = 89;
+    if (angles[PITCH] < -89) angles[PITCH] = -89;
+    for (i=0;i<3;i++) localAngles[i]=cmd.angles[i]=ANGLE2SHORT(angles[i])-ps->pmove.delta_angles[i];
+    SV_ClientThink(second, &cmd);
+    if (actions & 1) { Cmd_TokenizeString("weapnext", false); ge->ClientCommand(second->edict); }
+    if (actions & 2) { Cmd_TokenizeString("weapprev", false); ge->ClientCommand(second->edict); }
+    if (actions & 4) { Cmd_TokenizeString("invuse", false); ge->ClientCommand(second->edict); }
+    if (actions & 8) { Cmd_TokenizeString("invprev", false); ge->ClientCommand(second->edict); }
+    if (actions & 16) { Cmd_TokenizeString("invnext", false); ge->ClientCommand(second->edict); }
+    if (actions & 32) { Cmd_TokenizeString("inven", false); ge->ClientCommand(second->edict); }
+}
+
 void SV_DropClient(client_t * drop)
 {
     // add the disconnect
@@ -325,8 +456,8 @@ void SVC_DirectConnect(void)
     newcl = &temp;
     memset(newcl, 0, sizeof(client_t));
 
-    // if there is already a slot for this ip, reuse it
-    for (i = 0, cl = svs.clients; i < maxclients->value; i++, cl++)
+    // if there is already a slot for this ip, reuse it (never the socketless P2 slot)
+    for (i = 0, cl = svs.clients; i < (SV_LocalCoopEnabled() ? 1 : maxclients->value); i++, cl++)
     {
         if (cl->state == cs_free)
             continue;
@@ -345,7 +476,7 @@ void SVC_DirectConnect(void)
 
     // find a client slot
     newcl = NULL;
-    for (i = 0, cl = svs.clients; i < maxclients->value; i++, cl++)
+    for (i = 0, cl = svs.clients; i < (SV_LocalCoopEnabled() ? 1 : maxclients->value); i++, cl++)
     {
         if (cl->state == cs_free)
         {
@@ -604,7 +735,7 @@ void SV_ReadPackets(void)
         qport = MSG_ReadShort(&net_message) & 0xffff;
 
         // check for packets from connected clients
-        for (i = 0, cl = svs.clients; i < maxclients->value; i++, cl++)
+        for (i = 0, cl = svs.clients; i < (SV_LocalCoopEnabled() ? 1 : maxclients->value); i++, cl++)
         {
             if (cl->state == cs_free)
                 continue;
@@ -660,6 +791,7 @@ void SV_CheckTimeouts(void)
     for (i = 0, cl = svs.clients; i < maxclients->value; i++, cl++)
     {
         // message times may be wrong across a changelevel
+        if (SV_LocalCoopEnabled() && i == 1) continue;
         if (cl->lastmessage > svs.realtime)
             cl->lastmessage = svs.realtime;
 
@@ -705,6 +837,10 @@ SV_RunGameFrame
 */
 void SV_RunGameFrame(void)
 {
+    // Do not emit a duplicate-number world snapshot while a local menu is open.
+    if (SV_LocalCoopPaused())
+        return;
+
     if (host_speeds->value)
     {
         time_before_game = Sys_Milliseconds();
@@ -718,7 +854,7 @@ void SV_RunGameFrame(void)
     sv.time = sv.framenum * 100;
 
     // don't run if paused
-    if (!sv_paused->value || maxclients->value > 1)
+    if (!sv_paused->value || (maxclients->value > 1 && !SV_LocalCoopEnabled()))
     {
         ge->RunFrame();
 
@@ -744,8 +880,20 @@ void SV_RunGameFrame(void)
 SV_Frame
 ==================
 */
+static void SV_LocalCoopClearPendingInput(void)
+{
+    extern void G_LocalCoopClearInput(void);
+    int i;
+    if (!svs.local_coop || svs.client_capacity != 2 || !svs.clients)
+        return;
+    for (i = 0; i < 2; ++i)
+        memset(&svs.clients[i].lastcmd, 0, sizeof(svs.clients[i].lastcmd));
+    G_LocalCoopClearInput();
+}
+
 void SV_Frame(int msec)
 {
+    qboolean menuPaused;
     time_before_game = time_after_game = 0;
 
     // if server is not active, do nothing
@@ -754,16 +902,45 @@ void SV_Frame(int msec)
         return;
     }
 
-    svs.realtime += msec;
-
-    // keep the random time dependent
-    rand();
+    menuPaused = SV_LocalCoopPaused();
+    if (!menuPaused)
+    {
+        if (svs.local_coop_pause_latched)
+        {
+            SV_LocalCoopClearPendingInput();
+            svs.local_coop_pause_latched = false;
+        }
+        svs.realtime += msec;
+        // Keep the normal random clock dependent on simulation frames, but
+        // opening a local menu must not consume the world's random sequence.
+        rand();
+    }
 
     // check timeouts
     SV_CheckTimeouts();
 
     // get packets from clients
     SV_ReadPackets();
+    if (SV_LocalCoopPaused())
+    {
+        client_t *primary;
+        if (!svs.local_coop_pause_latched)
+        {
+            SV_LocalCoopClearPendingInput();
+            svs.local_coop_pause_latched = true;
+        }
+        // Keep the local client's channel alive without sending duplicate
+        // frame numbers, changing world time, or clearing entity events.
+        SV_LocalCoopThink(0); // discard accumulated sub-frame P2 input
+        primary = &svs.clients[0];
+        if (primary->state >= cs_connected &&
+            (primary->netchan.message.cursize || curtime - primary->netchan.last_sent > 1000))
+            Netchan_Transmit(&primary->netchan, 0, NULL);
+        return;
+    }
+    // Like loopback player 1, process pad commands at host/client cadence instead
+    // of forcing P2 camera and movement to the 10 Hz game simulation tick.
+    SV_LocalCoopThink(msec);
 
     // move autonomous things around if enough time has passed
     if (!sv_timedemo->value && svs.realtime < sv.time)
@@ -941,7 +1118,9 @@ void SV_Init(void)
     rcon_password = Cvar_Get("rcon_password", "", 0);
     Cvar_Get("skill", "1", 0);
     Cvar_Get("deathmatch", "0", CVAR_LATCH);
-    Cvar_Get("coop", "0", CVAR_LATCH);
+    sv_coop_mode = Cvar_Get("coop", "0", CVAR_LATCH);
+    sv_split_mode = Cvar_Get("ps2_splitcoop", "0", CVAR_LATCH);
+    Cvar_Get("ps2_coop_keep_gear", "0", CVAR_ARCHIVE);
     Cvar_Get("dmflags", va("%i", DF_INSTANT_ITEMS), CVAR_SERVERINFO);
     Cvar_Get("fraglimit", "0", CVAR_SERVERINFO);
     Cvar_Get("timelimit", "0", CVAR_SERVERINFO);
@@ -998,12 +1177,12 @@ void SV_FinalMessage(char * message, qboolean reconnect)
     // send it twice
     // stagger the packets to crutch operating system limited buffers
 
-    for (i = 0, cl = svs.clients; i < maxclients->value; i++, cl++)
-        if (cl->state >= cs_connected)
+    for (i = 0, cl = svs.clients; i < svs.client_capacity; i++, cl++)
+        if (cl->state >= cs_connected && !(svs.local_coop && i == 1))
             Netchan_Transmit(&cl->netchan, net_message.cursize, net_message.data);
 
-    for (i = 0, cl = svs.clients; i < maxclients->value; i++, cl++)
-        if (cl->state >= cs_connected)
+    for (i = 0, cl = svs.clients; i < svs.client_capacity; i++, cl++)
+        if (cl->state >= cs_connected && !(svs.local_coop && i == 1))
             Netchan_Transmit(&cl->netchan, net_message.cursize, net_message.data);
 }
 

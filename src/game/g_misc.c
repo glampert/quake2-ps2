@@ -1754,6 +1754,8 @@ void SP_func_clock(edict_t * self)
 void teleporter_touch(edict_t * self, edict_t * other, cplane_t * plane, csurface_t * surf)
 {
     edict_t * dest;
+    vec3_t destination;
+    extern qboolean LocalCoopSpawnPosition(edict_t *,vec3_t,qboolean);
     int i;
 
     if (!other->client)
@@ -1765,12 +1767,14 @@ void teleporter_touch(edict_t * self, edict_t * other, cplane_t * plane, csurfac
         return;
     }
 
+    VectorCopy(dest->s.origin,destination);
+    destination[2]+=10;
+    if(!LocalCoopSpawnPosition(other,destination,false)) return;
     // unlink to make sure it can't possibly interfere with KillBox
     gi.unlinkentity(other);
 
-    VectorCopy(dest->s.origin, other->s.origin);
-    VectorCopy(dest->s.origin, other->s.old_origin);
-    other->s.origin[2] += 10;
+    VectorCopy(destination,other->s.origin);
+    VectorCopy(dest->s.origin,other->s.old_origin);
 
     // clear the velocity and hold them in place briefly
     VectorClear(other->velocity);

@@ -23,11 +23,15 @@ extern "C" {
 #pragma GCC diagnostic pop
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 
 extern "C" {
 // Referenced by the options menu (menu.c).
 cvar_t * in_rumble = nullptr;
+cvar_t * in_rumble2 = nullptr;
+cvar_t * in_rumble_intensity = nullptr;
+cvar_t * in_rumble2_intensity = nullptr;
 } // extern "C"
 
 namespace {
@@ -209,34 +213,91 @@ u8 RumbleMixer::LargeSpeed(u32 nowMs) const
 // ------------------------------------------------------------------------------------------------
 
 static const cvar_t * s_rumbleDebug = nullptr;
-static ps2::input::GamePad * s_pad = nullptr;
-static RumbleMixer s_mixer;
+struct PlayerRumble
+{
+    ps2::input::GamePad * pad = nullptr;
+    RumbleMixer mixer;
+    const cvar_t * enabled = nullptr;
+    const cvar_t * intensity = nullptr;
+    bool padPresent = false;
+};
+static PlayerRumble s_players[2];
+
+// P2 has no client frame over the wire. Compare the authoritative state
+// exactly once per parsed server frame for hand grenades and powerup timers.
+// Damage arrives separately from the real P2 server-side damage feedback.
+static player_state_t s_secondLastState{};
+static int s_secondLastServerFrame = -1;
+static int s_secondLastServerCount = -1;
+static bool s_secondPrimed = false;
+
 
 Q_ALWAYS_INLINE u32 NowMs()
 {
     return static_cast<u32>(Sys_Milliseconds());
 }
 
-// Whether gameplay events should rumble right now; see UpdateRumble.
-bool RumbleWanted()
+float Gain(const PlayerRumble & player)
 {
-    return s_pad != nullptr &&
-           in_rumble->value != 0.0f &&
+    const float value = player.intensity ? player.intensity->value : 1.0f;
+    return std::isfinite(value) ? std::clamp(value, 0.0f, 1.0f) : 1.0f;
+}
+
+RumbleEffect ScaleEffect(const RumbleEffect & effect, float gain)
+{
+    RumbleEffect scaled = effect;
+    // The large motor is variable-speed; the small motor is binary, so
+    // intensity changes its pulse duration instead of sending invalid values.
+    scaled.largeSpeed = static_cast<u8>(static_cast<float>(effect.largeSpeed) * gain + 0.5f);
+    scaled.smallMs = static_cast<u16>(static_cast<float>(effect.smallMs) * gain + 0.5f);
+    return scaled;
+}
+
+// A menu/load/paused game stops both independent mixers. A disabled P1
+// controller must never suppress P2 feedback (or the other way round).
+bool RumbleWanted(int player)
+{
+    const PlayerRumble & state = s_players[player];
+    return state.pad != nullptr && state.enabled != nullptr &&
+           state.enabled->value != 0.0f && Gain(state) > 0.0f &&
            cls.state == ca_active &&
            cls.key_dest == key_game &&
            cls.disable_screen == 0.0f &&
            cl_paused->value == 0.0f &&
-           !cl.attractloop;
+           !cl.attractloop &&
+           (player == 0 || SV_LocalCoopActive());
 }
 
-void Play(const RumbleEffect & effect)
+void ResetSecondHistory()
 {
+    s_secondPrimed = false;
+    s_secondLastServerFrame = -1;
+    s_secondLastServerCount = -1;
+}
+
+void StopPlayer(int player)
+{
+    PlayerRumble & state = s_players[player];
+    state.mixer.Stop();
+    // In solo mode the logical P1 is allowed to use connector 2. Never let
+    // the inactive logical P2 stop a motor that presently belongs to P1.
+    if (state.pad != nullptr &&
+        (player == 0 || state.pad != s_players[0].pad))
+        state.pad->SetMotors(false, 0);
+    if (player == 1) ResetSecondHistory();
+}
+
+void Play(int player, const RumbleEffect & effect)
+{
+    PlayerRumble & state = s_players[player];
+    const RumbleEffect scaled = ScaleEffect(effect, Gain(state));
+    if (scaled.largeSpeed == 0 && scaled.smallMs == 0) return;
     if (s_rumbleDebug->value != 0.0f)
     {
-        Com_Printf("Rumble: %s - large motor %d for %d ms, small motor %d ms\n",
-                   effect.name, effect.largeSpeed, effect.largeMs, effect.smallMs);
+        Com_Printf("Rumble P%d: %s - large motor %d for %d ms, small motor %d ms\n",
+                   player + 1, scaled.name, scaled.largeSpeed, scaled.largeMs, scaled.smallMs);
     }
-    s_mixer.Play(effect, NowMs());
+    state.mixer.Play(scaled, NowMs());
 }
 
 // Damage taken. STAT_FLASHES is only set on the frames the player got hurt (1 = in
@@ -255,7 +316,7 @@ void CheckDamage(const short * stats, const short * oldStats)
     {
         damage += std::max(oldStats[STAT_ARMOR] - stats[STAT_ARMOR], 0);
     }
-    Play(DamageEffect(damage));
+    Play(0, DamageEffect(damage));
 }
 
 // A timed powerup coming on. The HUD timer only shows the powerup with the highest
@@ -264,7 +325,7 @@ void CheckDamage(const short * stats, const short * oldStats)
 // that powerup runs out and uncovers one still running, but only after the timer
 // counted down to 0. One switched on beneath a higher-priority powerup doesn't show
 // on the timer at all, and plays nothing.
-void CheckPowerups(const short * stats, const short * oldStats)
+void CheckPowerups(int player, const short * stats, const short * oldStats)
 {
     const int icon = stats[STAT_TIMER_ICON];
     const int oldIcon = oldStats[STAT_TIMER_ICON];
@@ -277,7 +338,7 @@ void CheckPowerups(const short * stats, const short * oldStats)
                                           : (stats[STAT_TIMER] > oldStats[STAT_TIMER]);
     if (cameOn)
     {
-        Play(kPowerupRumble);
+        Play(player, kPowerupRumble);
     }
 }
 
@@ -287,14 +348,14 @@ void CheckPowerups(const short * stats, const short * oldStats)
 // and hurts, which rumbles as damage.
 constexpr int kGrenadeThrowFrame = 12;
 
-void CheckGrenadeThrow(const player_state_t & state, const player_state_t & oldState)
+void CheckGrenadeThrow(int player, const player_state_t & state, const player_state_t & oldState)
 {
     if (oldState.gunframe == kGrenadeThrowFrame &&
         state.gunframe == kGrenadeThrowFrame + 1 &&
         state.gunindex == oldState.gunindex &&
         std::strcmp(cl.configstrings[CS_MODELS + state.gunindex], "models/weapons/v_handgr/tris.md2") == 0)
     {
-        Play(kGrenadeThrowRumble);
+        Play(player, kGrenadeThrowRumble);
     }
 }
 
@@ -306,23 +367,59 @@ namespace ps2::input {
 // InitRumble / UpdateRumble
 // ------------------------------------------------------------------------------------------------
 
-void InitRumble(GamePad & pad)
+void InitRumble(GamePad & pad, GamePad & secondPad)
 {
-    in_rumble      = Cvar_Get("in_rumble",      "1", CVAR_ARCHIVE);
-    s_rumbleDebug  = Cvar_Get("in_rumbledebug", "0", 0);
-    s_pad          = &pad;
+    in_rumble            = Cvar_Get("in_rumble",            "1", CVAR_ARCHIVE);
+    in_rumble2           = Cvar_Get("in_rumble2",           "1", CVAR_ARCHIVE);
+    in_rumble_intensity  = Cvar_Get("in_rumble_intensity",  "1", CVAR_ARCHIVE);
+    in_rumble2_intensity = Cvar_Get("in_rumble2_intensity", "1", CVAR_ARCHIVE);
+    s_rumbleDebug        = Cvar_Get("in_rumbledebug",       "0", 0);
+    s_players[0].pad = &pad;
+    s_players[0].enabled = in_rumble;
+    s_players[0].intensity = in_rumble_intensity;
+    s_players[1].pad = &secondPad;
+    s_players[1].enabled = in_rumble2;
+    s_players[1].intensity = in_rumble2_intensity;
+}
+
+void SelectRumblePad(GamePad & pad)
+{
+    if (s_players[0].pad == &pad) return;
+    StopPlayer(0);
+    if (s_players[1].pad == &pad) StopPlayer(1);
+    s_players[0].pad = &pad;
+    s_players[0].padPresent = pad.HasPad();
 }
 
 void UpdateRumble()
 {
-    if (!RumbleWanted())
-    {
-        IN_RumbleStop(); // Drops the effects too, so none resumes later.
-        return;
-    }
-
     const u32 nowMs = NowMs();
-    s_pad->SetMotors(s_mixer.SmallOn(nowMs), s_mixer.LargeSpeed(nowMs));
+    for (int player = 0; player < 2; ++player)
+    {
+        PlayerRumble & state = s_players[player];
+        const bool present = state.pad && state.pad->HasPad();
+        // Clear any in-flight pulse on disconnect/reconnect, so a returning
+        // physical controller never inherits another player's old effects.
+        if (present != state.padPresent)
+        {
+            StopPlayer(player);
+            state.padPresent = present;
+        }
+
+        bool small = false;
+        u8 large = 0;
+        if (RumbleWanted(player))
+        {
+            small = state.mixer.SmallOn(nowMs);
+            large = state.mixer.LargeSpeed(nowMs);
+        }
+        else
+        {
+            StopPlayer(player);
+        }
+        if (state.pad && (player == 0 || state.pad != s_players[0].pad))
+            state.pad->SetMotors(small, large);
+    }
 }
 
 } // namespace ps2::input
@@ -333,69 +430,93 @@ extern "C" {
 // IN_Rumble* - the client's force feedback hooks (client/input.h)
 // ------------------------------------------------------------------------------------------------
 
-void IN_RumbleMuzzleFlash(int weapon)
+static void PlayWeapon(int player, int weapon)
 {
-    if (!RumbleWanted())
-    {
-        return;
-    }
+    if (!RumbleWanted(player)) return;
     for (const WeaponRumble & entry : kWeaponRumbles)
     {
         if (entry.weapon == weapon)
         {
-            Play(entry.effect);
+            Play(player, entry.effect);
             return;
         }
     }
 }
 
-void IN_RumbleItemSound(const char * sound)
-{
-    if (!RumbleWanted())
-    {
-        return;
-    }
+void IN_RumbleMuzzleFlash(int weapon) { PlayWeapon(0, weapon); }
+void IN_RumbleSecondMuzzleFlash(int weapon) { PlayWeapon(1, weapon); }
 
+static void PlayItem(int player, const char * sound)
+{
+    if (!RumbleWanted(player)) return;
     const u64 soundHash = ps2::HashStr64(sound);
     for (const ItemSoundRumble & entry : kItemSoundRumbles)
     {
         if (entry.soundHash == soundHash)
         {
-            Play(entry.effect);
+            Play(player, entry.effect);
             return;
         }
     }
 }
 
+void IN_RumbleItemSound(const char * sound) { PlayItem(0, sound); }
+void IN_RumbleSecondItemSound(const char * sound) { PlayItem(1, sound); }
+
+// Called directly from the actual second player's P_DamageFeedback before the
+// authoritative per-frame damage accumulators are cleared.
+void IN_RumbleSecondDamage(int damage)
+{
+    if (RumbleWanted(1) && damage > 0)
+        Play(1, DamageEffect(damage));
+}
+
 void IN_RumbleFrame()
 {
-    if (!RumbleWanted())
+    if (RumbleWanted(0))
     {
-        return;
+        // Preserve the original P1 feedback exactly: only compare a valid
+        // previous network frame (not level start, save/load, or dropped frames).
+        const frame_t & oldFrame = cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
+        if (oldFrame.valid && oldFrame.serverframe == cl.frame.serverframe - 1)
+        {
+            const player_state_t & state = cl.frame.playerstate;
+            const player_state_t & oldState = oldFrame.playerstate;
+            CheckDamage(state.stats, oldState.stats);
+            CheckPowerups(0, state.stats, oldState.stats);
+            CheckGrenadeThrow(0, state, oldState);
+        }
     }
 
-    // Events are changes from the frame before, so there has to be one. There isn't
-    // on the first frame of a level or a loaded game, where nothing happened.
-    const frame_t & oldFrame = cl.frames[(cl.frame.serverframe - 1) & UPDATE_MASK];
-    if (!oldFrame.valid || oldFrame.serverframe != cl.frame.serverframe - 1)
+    // P2's feedback is independent even if P1 rumble was switched off.
+    player_state_t second;
+    if (!RumbleWanted(1) || !SV_LocalCoopState(&second, NULL))
     {
+        ResetSecondHistory();
         return;
     }
-
-    const player_state_t & state = cl.frame.playerstate;
-    const player_state_t & oldState = oldFrame.playerstate;
-    CheckDamage(state.stats, oldState.stats);
-    CheckPowerups(state.stats, oldState.stats);
-    CheckGrenadeThrow(state, oldState);
+    const int frame = cl.frame.serverframe;
+    const int serverCount = cl.servercount;
+    if (s_secondPrimed && s_secondLastServerCount == serverCount)
+    {
+        if (frame == s_secondLastServerFrame) return;
+        if (frame == s_secondLastServerFrame + 1)
+        {
+            CheckPowerups(1, second.stats, s_secondLastState.stats);
+            CheckGrenadeThrow(1, second, s_secondLastState);
+        }
+    }
+    s_secondLastState = second;
+    s_secondLastServerFrame = frame;
+    s_secondLastServerCount = serverCount;
+    s_secondPrimed = true;
 }
 
 void IN_RumbleStop()
 {
-    s_mixer.Stop();
-    if (s_pad != nullptr)
-    {
-        s_pad->SetMotors(false, 0);
-    }
+    StopPlayer(0);
+    StopPlayer(1);
 }
+
 
 } // extern "C"

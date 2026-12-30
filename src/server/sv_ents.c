@@ -416,6 +416,9 @@ void SV_WriteFrameToClient(client_t * client, sizebuf_t * msg)
     { // we have a valid message to delta from
         oldframe = &client->frames[client->lastframe & UPDATE_MASK];
         lastframe = client->lastframe;
+        if(SV_LocalCoopEnabled() && svs.next_client_entities-oldframe->first_entity>svs.num_client_entities) {
+            oldframe=NULL;lastframe=-1;
+        }
     }
 
     MSG_WriteByte(msg, svc_frame);
@@ -509,7 +512,9 @@ void SV_BuildClientFrame(client_t * client)
     client_frame_t * frame;
     entity_state_t * state;
     int l;
-    int clientarea, clientcluster;
+    int clientarea, clientcluster, secondarea = -1;
+    byte secondpvs[sizeof(fatpvs)], phsUnion[sizeof(fatpvs)];
+    vec3_t secondorg, delta2;
     int leafnum;
     int c_fullsend;
     byte * clientphs;
@@ -544,6 +549,22 @@ void SV_BuildClientFrame(client_t * client)
 
     SV_FatPVS(org);
     clientphs = CM_ClusterPHS(clientcluster);
+    if (client == svs.clients && SV_LocalCoopActive()) {
+        int bytes = ((CM_NumClusters()+31)>>5)*4, secondleaf, secondcluster;
+        player_state_t *second = &svs.clients[1].edict->client->ps;
+        for (i=0;i<3;i++) secondorg[i] = second->pmove.origin[i]*0.125f + second->viewoffset[i];
+        secondleaf = CM_PointLeafnum(secondorg);
+        secondarea = CM_LeafArea(secondleaf);
+        secondcluster = CM_LeafCluster(secondleaf);
+        memcpy(secondpvs, fatpvs, bytes);
+        SV_FatPVS(secondorg);
+        for(i=0;i<bytes;i++) fatpvs[i] |= secondpvs[i];
+        memcpy(phsUnion, CM_ClusterPHS(clientcluster), bytes);
+        bitvector = CM_ClusterPHS(secondcluster);
+        for(i=0;i<bytes;i++) phsUnion[i] |= bitvector[i];
+        clientphs = phsUnion;
+        // Area masks for rendering remain per player; only entity selection is unioned.
+    }
 
     // build up the list of visible entities
     frame->num_entities = 0;
@@ -567,10 +588,10 @@ void SV_BuildClientFrame(client_t * client)
         if (ent != clent)
         {
             // check area
-            if (!CM_AreasConnected(clientarea, ent->areanum))
+            if (!CM_AreasConnected(clientarea, ent->areanum) && (secondarea < 0 || !CM_AreasConnected(secondarea, ent->areanum)))
             { // doors can legally straddle two areas, so
                 // we may need to check another one
-                if (!ent->areanum2 || !CM_AreasConnected(clientarea, ent->areanum2))
+                if (!ent->areanum2 || (!CM_AreasConnected(clientarea, ent->areanum2) && (secondarea < 0 || !CM_AreasConnected(secondarea, ent->areanum2))))
                     continue; // blocked by a door
             }
 
@@ -617,6 +638,7 @@ void SV_BuildClientFrame(client_t * client)
 
                     VectorSubtract(org, ent->s.origin, delta);
                     len = VectorLength(delta);
+                    if (secondarea >= 0) { VectorSubtract(secondorg, ent->s.origin, delta2); len = fminf(len, VectorLength(delta2)); }
                     if (len > 400)
                         continue;
                 }

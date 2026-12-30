@@ -368,6 +368,18 @@ extern "C" FILE * PS2_OpenReadAheadStream(const char * const filename, const str
     s->numSlots  = numSlots;
     std::snprintf(s->name, sizeof(s->name), "%s", filename);
 
+    // Do not hand the caller an empty stream if the asynchronous queue is
+    // temporarily full. The caller still owns loc until a cookie is returned;
+    // declining here lets it use the existing ordinary drive stream instead.
+    FillRing(*s);
+    if (s->inFlight == 0)
+    {
+        heap::Free(ring, s->ringBytes, heap::MemTag::Aio);
+        heap::Free(s, sizeof(Stream), heap::MemTag::Aio);
+        Com_DPrintf("Read-ahead queue busy for %s; streaming it from the drive.\n", filename);
+        return nullptr;
+    }
+
     cookie_io_functions_t io = {};
     io.read  = &StreamRead;
     io.seek  = &StreamSeek;
@@ -376,6 +388,7 @@ extern "C" FILE * PS2_OpenReadAheadStream(const char * const filename, const str
     FILE * const file = fopencookie(s, "rb", io);
     if (file == nullptr) [[unlikely]]
     {
+        CancelRing(*s);
         heap::Free(ring, s->ringBytes, heap::MemTag::Aio);
         heap::Free(s, sizeof(Stream), heap::MemTag::Aio);
         return nullptr;
@@ -385,9 +398,7 @@ extern "C" FILE * PS2_OpenReadAheadStream(const char * const filename, const str
     // and the ring is the buffer.
     std::setvbuf(file, nullptr, _IONBF, 0);
 
-    // Every slot in flight from the open: the first fread waits for one chunk, the rest stream
-    // behind it.
-    FillRing(*s);
+    // The first fread waits for a slot already in flight from the open.
 
 #if PS2_QUAKE_IO_LOG
     Com_DPrintf("Read-ahead stream on %s: %d KB ring, %d chunks in flight.\n", filename, numSlots * 32, s->inFlight);

@@ -499,6 +499,11 @@ extern struct model_s * gun_model;
 
 void V_Init(void);
 void V_RenderView(float stereo_separation);
+void V_LocalCoopClear(void);
+void SCR_LocalCoopClearCenter(void);
+void SCR_LocalCoopCenterPrint(const char *text);
+void SCR_LocalCoopNotifyPlayer(int player, const char *text);
+void SCR_LocalCoopNotify(const char *text);
 void V_AddEntity(entity_t * ent);
 void V_AddLight(vec3_t org, float intensity, float r, float g, float b);
 void V_AddLightStyle(int style, float r, float g, float b);
@@ -558,6 +563,8 @@ void M_Keydown(int key);
 void M_Draw(void);
 void M_Menu_Main_f(void);
 void M_ForceMenuOff(void);
+void M_LocalCoopMenuToggle(void);
+qboolean M_LocalCoopMenuOpen(void);
 void M_AddToServerList(netadr_t adr, char * info);
 
 //

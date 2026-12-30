@@ -690,6 +690,17 @@ void PS2_BeginRegistration(const char * mapName)
     ps2::debug::FrameLogMarkMap(mapName);
     ps2::tex::BeginRegistration();
 
+    // Two local views put more pressure on the 32 MiB heap. At a co-op level
+    // boundary, release the old world even on a same-map save reload: the
+    // following model registration can then cold-sweep level-local allocation
+    // islands before the next world and large boss alias hunks are laid out.
+    // Complete the prior GS frame before releasing its geometry/VRAM.
+    if (SV_LocalCoopEnabled())
+    {
+        ps2::rs::FinishFrameInFlight();
+        PS2_ReleaseWorldModel(nullptr);
+    }
+
     // A ps2_mipmaps change applies from here. The walls cached so far loaded the other way, so
     // they all go, and the world with them - its surfaces point at them. Releasing it is also
     // what makes the change reach a restart or savegame load of the same map, which would
@@ -1030,6 +1041,16 @@ void PS2_EndFrame()
                        (s_gsLatency->value != 0.0f) ? 1 : 0);
     }
 #endif // PS2_QUAKE_LOAD_TRACE
+}
+
+int PS2_GetSplitPlayerLightLevel(void)
+{
+    return ps2::view::SecondPlayerLightLevel();
+}
+
+void PS2_SetViewportScissor(int x, int y, int width, int height)
+{
+    ps2::rs::SetViewport(x, y, width, height);
 }
 
 void PS2_RenderFrame(refdef_t * viewDef)

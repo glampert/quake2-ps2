@@ -368,6 +368,8 @@ void InitGame(void)
     maxspectators = gi.cvar("maxspectators", "4", CVAR_SERVERINFO);
     deathmatch = gi.cvar("deathmatch", "0", CVAR_LATCH);
     coop = gi.cvar("coop", "0", CVAR_LATCH);
+    ps2_splitcoop = gi.cvar("ps2_splitcoop", "0", CVAR_LATCH);
+    ps2_coop_keep_gear = gi.cvar("ps2_coop_keep_gear", "0", CVAR_ARCHIVE);
     skill = gi.cvar("skill", "1", CVAR_LATCH);
     maxentities = gi.cvar("maxentities", "1024", CVAR_LATCH);
 
@@ -602,6 +604,27 @@ WriteClient
 All pointer variables (except function pointers) must be handled specially.
 ==============
 */
+// Local coop's checkpoint pers pointers historically escaped the field
+// table. Write item indexes in those existing slots, preserving structure
+// size and fingerprint. Accept legacy v3 raw addresses on read if valid;
+// otherwise recover from the checkpoint selection or owned current weapon.
+static gitem_t * G_CoopCheckpointItem(const gitem_t * raw, const int *inventory)
+{
+    int i;
+    for (i = 1; i < game.num_items; ++i)
+        if ((raw == &itemlist[i] || raw == (const gitem_t *)(unsigned int)i) &&
+            (itemlist[i].flags & IT_WEAPON) && inventory[i] > 0)
+            return &itemlist[i];
+    return NULL;
+}
+static gitem_t * G_CoopCheckpointIndex(gitem_t *item)
+{
+    int i;
+    for (i = 1; i < game.num_items; ++i)
+        if (item == &itemlist[i])
+            return (gitem_t *)(unsigned int)i;
+    return NULL;
+}
 void WriteClient(FILE * f, gclient_t * client)
 {
     field_t * field;
@@ -609,6 +632,10 @@ void WriteClient(FILE * f, gclient_t * client)
 
     // all of the ints, floats, and vectors stay as they are
     temp = *client;
+    if (coop->value && ps2_splitcoop->value) {
+        temp.resp.coop_respawn.weapon = G_CoopCheckpointIndex(client->resp.coop_respawn.weapon);
+        temp.resp.coop_respawn.lastweapon = G_CoopCheckpointIndex(client->resp.coop_respawn.lastweapon);
+    }
 
     // change the pointers to lengths or indexes
     for (field = clientfields; field->name; field++)
@@ -642,6 +669,16 @@ void ReadClient(FILE * f, gclient_t * client)
     for (field = clientfields; field->name; field++)
     {
         ReadField(f, field, (byte *)client);
+    }
+    if (coop->value && ps2_splitcoop->value) {
+        client_persistant_t *checkpoint = &client->resp.coop_respawn;
+        gitem_t *weapon = G_CoopCheckpointItem(checkpoint->weapon, checkpoint->inventory);
+        if (!weapon && checkpoint->selected_item > 0 && checkpoint->selected_item < game.num_items)
+            weapon = G_CoopCheckpointItem(&itemlist[checkpoint->selected_item], checkpoint->inventory);
+        if (!weapon)
+            weapon = G_CoopCheckpointItem(client->pers.weapon, checkpoint->inventory);
+        checkpoint->weapon = weapon ? weapon : FindItem("Blaster");
+        checkpoint->lastweapon = G_CoopCheckpointItem(checkpoint->lastweapon, checkpoint->inventory);
     }
 }
 
@@ -687,6 +724,7 @@ void ReadGame(FILE * f)
     int i;
 
     G_ReadSaveHeader(f, SAVE_MAGIC_GAME);
+    G_LocalCoopClearDeathGear();
 
     gi.FreeTags(TAG_GAME);
 

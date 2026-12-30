@@ -536,6 +536,9 @@ qboolean KillBox(edict_t * ent)
         if (!tr.ent)
             break;
 
+        // A local partner is never a spawn obstruction to telefrag.
+        if(ent->client && tr.ent->client && (ps2_splitcoop && ps2_splitcoop->value) && coop->value) return false;
+
         // nail it
         T_Damage(tr.ent, ent, ent, vec3_origin, ent->s.origin, vec3_origin, 100000, 0, DAMAGE_NO_PROTECTION, MOD_TELEFRAG);
 

@@ -731,6 +731,7 @@ void FS_FCloseFile(FILE * f);
 // note: this can't be called from another DLL, due to MS libc issues
 
 int FS_LoadFile(const char * path, void ** buffer);
+int FS_TryLoadFile(const char * path, void ** buffer, void * (*allocator)(size_t));
 // a null buffer will just return the file length without loading
 // a -1 length is not present
 
@@ -1016,6 +1017,13 @@ void SCR_CenterPrint(const char * str);
 void CL_ReleaseWorldModel(const char * bsp_name);
 
 void SV_Init(void);
+qboolean SV_LocalCoopEnabled(void);
+qboolean SV_LocalCoopActive(void);
+qboolean SV_LocalCoopState(player_state_t *out, byte *areas);
+qboolean SV_LocalCoopInventory(int *items);
+qboolean SV_LocalCoopLayout(char *out, size_t bytes);
+int SV_LocalCoopRespawnHint(int player); // 0 none, 1 wait, 2 fire, 3 blocked, 4/5 intermission
+qboolean SV_LocalCoopPaused(void);
 void SV_Shutdown(char * finalmsg, qboolean reconnect);
 void SV_Frame(int msec);
 

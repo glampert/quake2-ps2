@@ -3,9 +3,9 @@
  * File: pad.h
  * Brief: DualShock gamepad abstraction over libpad. The GamePad class owns the pad
  *        connection lifecycle and per-frame polling, exposing the button mask and
- *        the normalised analog sticks, and drives the two vibration motors. It watches
- *        both controller ports and drives the first pad that connects. The Quake
- *        input seam (input.cpp) drives a single static instance and maps its state
+ *        the normalised analog sticks, and drives the two vibration motors. Each instance
+ *        owns one controller port. The Quake input seam (input.cpp) selects the
+ *        solo pad or independently routes both pads in local co-op and maps their state
  *        onto key events and movement; rumble.cpp decides what the motors do.
  *
  * This source code is released under the GNU GPL v2 license.
@@ -19,18 +19,17 @@ namespace ps2::input {
 class GamePad final
 {
 public:
-    // Brings up the IOP pad driver and opens both controller ports (slot 0 of each: no
-    // multitap). Returns false if neither port could be opened, after which the accessors
-    // report a neutral, disconnected pad forever.
-    bool Init();
+    // Brings up the shared IOP pad driver and opens one controller port (slot 0, no
+    // multitap). Returns false if this port cannot be opened, after which the
+    // accessors report a neutral, disconnected pad forever.
+    bool Init(int port);
     void Shutdown();
 
     // Advances the connection state machine and, once connected, polls the pad.
     // Call exactly once per client frame before querying the state below.
-    // While no pad is in use, the ports are checked in order and the first one with a
-    // pad wins, so with two pads attached the one in connector 1 (port 0) drives the game. The
-    // chosen pad keeps it until it is unplugged; then both ports are checked again.
+    // The input seam chooses which ports to poll in solo mode.
     void Update();
+    bool HasPad() const { return m_status != Status::Unavailable && m_status != Status::Disconnected; }
 
     // Currently-pressed buttons as an active-high mask of PAD_* bits
     // (0 while disconnected).
@@ -67,25 +66,23 @@ private:
     // the motors with after a (re)connect, so the next SetMotors always goes out.
     static constexpr u8 kMotorsUnknown = 0xFF;
 
-    // The two controller ports, connector 1 and connector 2.
-    static constexpr int kPortCount = 2;
-
     static bool Connected(int state);
 
     Status m_status = Status::Unavailable;
-    int m_port = 0; // The port the pad in use is on; meaningful past Disconnected.
-    bool m_portOpen[kPortCount] = {};
+    int m_port = 0;
+    bool m_portOpen = false;
     padButtonStatus m_data{};    // last good padRead() result
     u16 m_buttons = 0; // active-high pressed mask
     bool m_analogValid = false;
 
     bool m_hasMotors = false;
+    bool m_motorAlignPending = false;
+    int m_motorAlignAttempts = 0;
     u8 m_sentSmall = kMotorsUnknown; // motor values last sent to the IOP
     u8 m_sentLarge = 0;
 
-    // libpad DMA transfer areas, one per open port, which padman writes the port's state
-    // into on every poll: 256 bytes each, 64-byte aligned.
-    alignas(64) char m_dmaArea[kPortCount][256];
+    // libpad DMA state for this port: 256 bytes, 64-byte aligned.
+    alignas(64) char m_dmaArea[256];
 };
 
 } // namespace ps2::input

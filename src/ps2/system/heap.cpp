@@ -237,11 +237,35 @@ static void OutOfMemory(const size_t requestSize, const MemTag tag, const char *
 // Public API
 // ------------------------------------------------------------------------------------------------
 
+// Renderer allocations are finalized on the EE main thread, never the
+// background reader. If both local players put a level over the RAM limit,
+// discard only idle, reloadable decoded SFX, and retry the exact allocation.
+// Do not change any solo allocation or optional-cache allocation policy.
+extern "C" size_t S_ReclaimInactiveSounds(void);
+static bool ReclaimForCoopRenderer(const MemTag tag)
+{
+    if (!SV_LocalCoopEnabled()) return false;
+    switch (tag) {
+    case MemTag::Renderer: case MemTag::TexImage: case MemTag::AliasMdl:
+    case MemTag::SpriteMdl: case MemTag::WorldMdl: case MemTag::Lightmap:
+        break;
+    default: return false;
+    }
+    static bool reclaiming = false;
+    if (reclaiming) return false;
+    reclaiming = true;
+    const size_t freed = S_ReclaimInactiveSounds();
+    reclaiming = false;
+    return freed != 0u;
+}
+
 void * Alloc(const size_t sizeBytes, const MemTag tag)
 {
     const size_t n = (sizeBytes != 0u ? sizeBytes : 1u);
     void * p = dlmalloc(n);
 
+    if (p == nullptr && ReclaimForCoopRenderer(tag))
+        p = dlmalloc(n);
     if (p == nullptr) [[unlikely]]
     {
         OutOfMemory(sizeBytes, tag, "ps2::heap::Alloc");
@@ -280,6 +304,8 @@ void * AllocAligned(const MemAlign alignment, const size_t sizeBytes, const MemT
     const size_t n = (sizeBytes != 0u ? sizeBytes : 1u);
     void * p = dlmemalign(static_cast<size_t>(alignment), n);
 
+    if (p == nullptr && ReclaimForCoopRenderer(tag))
+        p = dlmemalign(static_cast<size_t>(alignment), n);
     if (p == nullptr) [[unlikely]]
     {
         OutOfMemory(sizeBytes, tag, "ps2::heap::AllocAligned");
@@ -517,6 +543,8 @@ void PS2_ZFree(void * ptr, size_t sizeBytes)
 {
     ps2::heap::Free(ptr, sizeBytes, ps2::heap::MemTag::Quake);
 }
+
+void * PS2_AudioTryMalloc(size_t sizeBytes) { return ps2::heap::TryAlloc(sizeBytes, ps2::heap::MemTag::Audio); }
 
 void * PS2_AudioMalloc(size_t sizeBytes)
 {

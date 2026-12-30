@@ -78,6 +78,7 @@ typedef struct entity_s
 
     struct image_s * skin; // NULL for inline skin
     int flags;
+    int localOwner; // 1/2 = local player's body, -1/-2 = its view weapon, 0 = shared
 } entity_t;
 
 typedef struct
@@ -109,6 +110,7 @@ typedef struct
     float blend[4];             // rgba 0-1 full screen blend (for R_Flash)
     float time;                 // time is used to auto animate
     int rdflags;                // RDF_NOWORLDMODEL, RDF_UNDERWATER, etc
+    int localPlayer;            // 0 = ordinary view, 1/2 = split-screen view
 
     byte * areabits;            // if not NULL, only areas with set bits will be drawn
     lightstyle_t * lightstyles; // [MAX_LIGHTSTYLES]
@@ -247,5 +249,17 @@ typedef struct
 
 // This is the only function actually exported at the linker level
 typedef refexport_t (*GetRefAPI_t)(refimport_t);
+
+// PS2 local co-op: clip a HUD to its own viewport (native framebuffer pixels).
+// Restore the full screen after drawing that HUD. Ordinary rendering leaves this untouched.
+#ifdef __cplusplus
+extern "C" {
+#endif
+void PS2_SetViewportScissor(int x, int y, int width, int height);
+// P2's light-map sample for the next local usercmd (0..255).
+int PS2_GetSplitPlayerLightLevel(void);
+#ifdef __cplusplus
+}
+#endif
 
 #endif // CL_REF_H

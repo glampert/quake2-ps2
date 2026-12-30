@@ -493,6 +493,89 @@ void LookAtKiller(edict_t * self, edict_t * inflictor, edict_t * attacker)
 player_die
 ==================
 */
+// Transient death-only gear. Keep the stock level-entry coop_respawn
+// checkpoint untouched, especially when disabling this rule while dead.
+typedef struct {
+    qboolean valid;
+    int inventory[MAX_ITEMS];
+    int weapon;
+    int lastweapon;
+} local_coop_death_gear_t;
+
+static local_coop_death_gear_t local_coop_death_gear[2];
+
+void G_LocalCoopClearDeathGear(void)
+{
+    memset(local_coop_death_gear, 0, sizeof(local_coop_death_gear));
+}
+
+static local_coop_death_gear_t * LocalCoopDeathGear(gclient_t *client)
+{
+    if (!ps2_splitcoop || !ps2_splitcoop->value || !coop->value ||
+        deathmatch->value || game.maxclients != 2 || !client)
+        return NULL;
+    if (client == &game.clients[0])
+        return &local_coop_death_gear[0];
+    if (client == &game.clients[1])
+        return &local_coop_death_gear[1];
+    return NULL;
+}
+
+static qboolean LocalCoopUsableWeapon(gitem_t * weapon, const int *inventory)
+{
+    gitem_t * ammo;
+    if (!weapon || !(weapon->flags & IT_WEAPON) ||
+        inventory[ITEM_INDEX(weapon)] <= 0)
+        return false;
+    if (!weapon->ammo)
+        return true;
+    ammo = FindItem(weapon->ammo);
+    return ammo && inventory[ITEM_INDEX(ammo)] >= ((weapon->flags & IT_AMMO) || weapon->quantity <= 0 ? 1 : weapon->quantity);
+}
+
+static void LocalCoopCaptureDeathGear(gclient_t * client)
+{
+    local_coop_death_gear_t *gear = LocalCoopDeathGear(client);
+    int i;
+    if (!gear)
+        return;
+    memset(gear, 0, sizeof(*gear));
+    for (i = 1; i < game.num_items; ++i)
+        if (itemlist[i].flags & (IT_WEAPON | IT_AMMO))
+            gear->inventory[i] = client->pers.inventory[i];
+    gear->weapon = client->pers.weapon ? ITEM_INDEX(client->pers.weapon) : 0;
+    gear->lastweapon = client->pers.lastweapon ? ITEM_INDEX(client->pers.lastweapon) : 0;
+    gear->valid = true;
+}
+
+static qboolean LocalCoopRestoreDeathGear(gclient_t * client)
+{
+    local_coop_death_gear_t *gear = LocalCoopDeathGear(client);
+    gitem_t *weapon;
+    int i;
+    if (!gear || !gear->valid)
+        return false;
+    gear->valid = false;
+    // The setting can be changed in the paused menu after death.
+    if (!ps2_coop_keep_gear || !ps2_coop_keep_gear->value)
+        return false;
+    for (i = 1; i < game.num_items; ++i)
+        if (itemlist[i].flags & (IT_WEAPON | IT_AMMO))
+            client->pers.inventory[i] = gear->inventory[i];
+
+    weapon = GetItemByIndex(gear->weapon);
+    if (!LocalCoopUsableWeapon(weapon, client->pers.inventory))
+        weapon = FindItem("Blaster");
+    client->pers.weapon = weapon;
+    weapon = GetItemByIndex(gear->lastweapon);
+    client->pers.lastweapon = (weapon && (weapon->flags & IT_WEAPON) &&
+        client->pers.inventory[ITEM_INDEX(weapon)] > 0) ? weapon : NULL;
+    if (client->pers.selected_item <= 0 || client->pers.selected_item >= game.num_items ||
+        !client->pers.inventory[client->pers.selected_item])
+        client->pers.selected_item = ITEM_INDEX(client->pers.weapon);
+    return true;
+}
+
 void player_die(edict_t * self, edict_t * inflictor, edict_t * attacker, int damage, vec3_t point)
 {
     int n;
@@ -517,6 +600,7 @@ void player_die(edict_t * self, edict_t * inflictor, edict_t * attacker, int dam
 
     if (!self->deadflag)
     {
+        LocalCoopCaptureDeathGear(self->client);
         self->client->respawn_time = level.time + 1.0;
         LookAtKiller(self, inflictor, attacker);
         self->client->ps.pmove.pm_type = PM_DEAD;
@@ -627,6 +711,8 @@ void InitClientPersistant(gclient_t * client)
 
 void InitClientResp(gclient_t * client)
 {
+    local_coop_death_gear_t *gear = LocalCoopDeathGear(client);
+    if (gear) gear->valid = false;
     memset(&client->resp, 0, sizeof(client->resp));
     client->resp.enterframe = level.framenum;
     client->resp.coop_respawn = client->pers;
@@ -860,6 +946,43 @@ SelectSpawnPoint
 Chooses a player start, deathmatch start, coop start, etc
 ============
 */
+// Retail maps sometimes have no usable info_player_coop at a transition.
+// Never deliberately telefrag the other local player just because the stock
+// selector falls back to the same info_player_start. Use a collision-checked
+// nearby spot, with a clear path through the map and ground below.
+qboolean LocalCoopSpawnPosition(edict_t *ent, vec3_t origin, qboolean allowOtherOrigin)
+{
+    vec3_t mins={-16,-16,-24}, maxs={16,16,32};
+    const float directions[8][2]={{1,0},{0,1},{-1,0},{0,-1},{0.7071f,0.7071f},{-0.7071f,0.7071f},{-0.7071f,-0.7071f},{0.7071f,-0.7071f}};
+    edict_t *other = &g_edicts[ent==&g_edicts[1]?2:1];
+    vec3_t candidate, floor, base, delta;
+    int radius, d, which;
+    trace_t tr;
+    if ((!ps2_splitcoop || !ps2_splitcoop->value) || !coop->value || maxclients->value!=2 || !other->inuse || other->health<=0) return true;
+    VectorSubtract(origin,other->s.origin,delta);
+    tr=gi.trace(origin,mins,maxs,origin,ent,MASK_PLAYERSOLID);
+    if(!tr.startsolid && !tr.allsolid && VectorLength(delta)>=40) return true;
+    for(which=0;which<(allowOtherOrigin?2:1);which++) {
+        if(which==0) VectorCopy(origin,base); else VectorCopy(other->s.origin,base);
+        for(radius=48;radius<=160;radius+=16) for(d=0;d<8;d++) {
+            VectorCopy(base,candidate);
+            candidate[0]+=directions[d][0]*radius;
+            candidate[1]+=directions[d][1]*radius;
+            // No crossing a closed wall/door when finding a nearby respawn.
+            tr=gi.trace(base,vec3_origin,vec3_origin,candidate,ent,MASK_SOLID);
+            if(tr.fraction<1) continue;
+            tr=gi.trace(candidate,mins,maxs,candidate,ent,MASK_PLAYERSOLID);
+            if(tr.startsolid || tr.allsolid) continue;
+            VectorCopy(candidate,floor);floor[2]-=48;
+            tr=gi.trace(candidate,mins,maxs,floor,ent,MASK_PLAYERSOLID);
+            if(tr.startsolid || tr.allsolid || tr.fraction==1 || tr.plane.normal[2]<0.7f) continue;
+            VectorCopy(candidate,origin);
+            return true;
+        }
+    }
+    return false;
+}
+
 void SelectSpawnPoint(edict_t * ent, vec3_t origin, vec3_t angles)
 {
     edict_t * spot = NULL;
@@ -898,6 +1021,8 @@ void SelectSpawnPoint(edict_t * ent, vec3_t origin, vec3_t angles)
     VectorCopy(spot->s.origin, origin);
     origin[2] += 9;
     VectorCopy(spot->s.angles, angles);
+    if (!LocalCoopSpawnPosition(ent, origin, true))
+        gi.dprintf("Split-screen: no nearby clear spawn\n");
 }
 
 //======================================================================
@@ -1096,6 +1221,8 @@ void PutClientInServer(edict_t * ent)
     int i;
     client_persistant_t saved;
     client_respawn_t resp;
+    qboolean restoredGear = false;
+    gitem_t *previousWeapon = NULL;
 
     // find a spawn point
     // do it before setting health back up, so farthest
@@ -1147,6 +1274,10 @@ void PutClientInServer(edict_t * ent)
     if (client->pers.health <= 0)
         InitClientPersistant(client);
     client->resp = resp;
+    if (ent->deadflag)
+        restoredGear = LocalCoopRestoreDeathGear(client);
+    if (restoredGear)
+        previousWeapon = client->pers.lastweapon;
 
     // copy some data from the client to the entity
     FetchClientEntData(ent);
@@ -1239,7 +1370,10 @@ void PutClientInServer(edict_t * ent)
         client->resp.spectator = false;
 
     if (!KillBox(ent))
-    { // could't spawn in?
+    {
+        // Wait for a safe position instead of telefragging the local partner.
+        if (ps2_splitcoop && ps2_splitcoop->value && coop->value)
+            ent->solid = SOLID_NOT;
     }
 
     gi.linkentity(ent);
@@ -1247,6 +1381,8 @@ void PutClientInServer(edict_t * ent)
     // force the current weapon up
     client->newweapon = client->pers.weapon;
     ChangeWeapon(ent);
+    if (restoredGear)
+        client->pers.lastweapon = previousWeapon; // ChangeWeapon normally overwrites it.
 }
 
 /*
@@ -1506,6 +1642,11 @@ void ClientDisconnect(edict_t * ent)
     if (!ent->client)
         return;
 
+    {
+        local_coop_death_gear_t *gear = LocalCoopDeathGear(ent->client);
+        if (gear) gear->valid = false;
+    }
+
     gi.bprintf(PRINT_HIGH, "%s disconnected\n", ent->client->pers.netname);
 
     // send effect
@@ -1577,7 +1718,8 @@ void ClientThink(edict_t * ent, usercmd_t * ucmd)
     {
         client->ps.pmove.pm_type = PM_FREEZE;
         // can exit intermission after five seconds
-        if (level.time > level.intermissiontime + 5.0 && (ucmd->buttons & BUTTON_ANY))
+        if (level.time > level.intermissiontime + 5.0 &&
+            (ucmd->buttons & ((ps2_splitcoop && ps2_splitcoop->value && coop->value) ? BUTTON_ATTACK : BUTTON_ANY)))
             level.exitintermission = true;
         return;
     }
@@ -1756,6 +1898,24 @@ This will be called once for each server frame, before running
 any other entities in the world.
 ==============
 */
+// 0 = alive/no hint, 1 = dead and waiting, 2 = fire to respawn,
+// 3 = non-solid waiting for a clear spawn, 4/5 = intermission waiting/ready.
+int G_LocalCoopRespawnHint(int player)
+{
+    edict_t *ent;
+    if (!ps2_splitcoop || !ps2_splitcoop->value || !coop->value ||
+        game.maxclients != 2 || player < 0 || player > 1)
+        return 0;
+    ent = &g_edicts[player + 1];
+    if (!ent->inuse || !ent->client || ent->client->resp.spectator)
+        return 0;
+    if (level.intermissiontime)
+        return level.time > level.intermissiontime + 5.0 ? 5 : 4;
+    if (ent->deadflag || ent->health <= 0)
+        return level.time > ent->client->respawn_time ? 2 : 1;
+    return ent->solid == SOLID_NOT ? 3 : 0;
+}
+
 void ClientBeginServerFrame(edict_t * ent)
 {
     gclient_t * client;
@@ -1765,6 +1925,15 @@ void ClientBeginServerFrame(edict_t * ent)
         return;
 
     client = ent->client;
+    if(ent->solid==SOLID_NOT && !ent->deadflag && !client->resp.spectator && (ps2_splitcoop && ps2_splitcoop->value) && coop->value) {
+        vec3_t origin; int i;
+        VectorCopy(ent->s.origin,origin);
+        if(!LocalCoopSpawnPosition(ent,origin,true)) return;
+        gi.unlinkentity(ent);
+        VectorCopy(origin,ent->s.origin);VectorCopy(origin,ent->s.old_origin);VectorClear(ent->velocity);
+        for(i=0;i<3;i++) client->ps.pmove.origin[i]=(short)(origin[i]*8);
+        ent->solid=SOLID_BBOX;gi.linkentity(ent);
+    }
 
     if (deathmatch->value &&
         client->pers.spectator != client->resp.spectator &&
@@ -1786,7 +1955,7 @@ void ClientBeginServerFrame(edict_t * ent)
         if (level.time > client->respawn_time)
         {
             // in deathmatch, only wait for attack button
-            if (deathmatch->value)
+            if (deathmatch->value || (ps2_splitcoop && ps2_splitcoop->value && coop->value))
                 buttonMask = BUTTON_ATTACK;
             else
                 buttonMask = -1;
@@ -1797,6 +1966,12 @@ void ClientBeginServerFrame(edict_t * ent)
                 respawn(ent);
                 client->latched_buttons = 0;
             }
+        }
+        else if (ps2_splitcoop && ps2_splitcoop->value && coop->value)
+        {
+            // Require a fresh press once the respawn hint appears. A queued
+            // attack or an unrelated gamepad button must not auto-respawn.
+            client->latched_buttons = 0;
         }
         return;
     }

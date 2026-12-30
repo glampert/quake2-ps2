@@ -37,6 +37,9 @@ void IN_Move(usercmd_t * cmd); // add additional movement on top of the keyboard
 void IN_RumbleMuzzleFlash(int weapon);       // the player fired: MZ_*, silenced bit stripped
 void IN_RumbleItemSound(const char * sound); // a sound on the player's CHAN_ITEM: item pickups
 void IN_RumbleFrame(void);                   // a valid frame was parsed: damage, powerups...
+void IN_RumbleSecondMuzzleFlash(int weapon);
+void IN_RumbleSecondItemSound(const char * sound);
+void IN_RumbleSecondDamage(int damage);
 void IN_RumbleStop(void);                    // stop the motors now, e.g. ahead of a load
 
 // [PS2_QUAKE]: the controls menu lists gamepad buttons, by the names the backend gives them.

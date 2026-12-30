@@ -695,6 +695,16 @@ void ModelCache::BeginRegistration(const char * const mapName)
     // and survives EndRegistration().
     ++m_regSequence;
     m_registering = true;
+    if (SV_LocalCoopEnabled())
+    {
+        // Ref has released the old world and completed the last GS frame.
+        // All older map models are now cold; free them before the world
+        // creates new texture allocations. Preserve the texture cache
+        // policy for persistent HUD/menu pics and built-ins. The solo path
+        // deliberately retains the modern warm-cache optimization.
+        FreeUnregistered(/*early=*/false);
+        tex::FreeUnregistered();
+    }
     LoadWorldModel(mapName);
 }
 

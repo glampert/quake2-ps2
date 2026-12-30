@@ -165,7 +165,11 @@ typedef struct
     int spawncount; // incremented each server start
                     // used to check late spawns
 
-    client_t * clients;               // [maxclients->value];
+    client_t * clients;               // [client_capacity];
+    int client_capacity;              // independent of cvars loaded from a save
+    qboolean local_coop;               // allocated mode, not a pending latched setting
+    qboolean local_coop_pause_latched; // flush gameplay input on actual menu pause/resume
+    char local_coop_layout[1024];      // P2's private svc_layout
     int num_client_entities;          // maxclients->value*UPDATE_BACKUP*MAX_PACKET_ENTITIES
     int next_client_entities;         // next client_entity to use
     entity_state_t * client_entities; // [num_client_entities]
@@ -264,6 +268,10 @@ void SV_BroadcastCommand(const char * fmt, ...);
 //
 void SV_Nextserver(void);
 void SV_ExecuteClientMessage(client_t * cl);
+qboolean SV_LocalCoopEnabled(void);
+qboolean SV_LocalCoopActive(void);
+void SV_LocalCoopThink(int msec);
+void SV_ClientThink(client_t *cl, usercmd_t *cmd);
 
 //
 // sv_ccmds.c

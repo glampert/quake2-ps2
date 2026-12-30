@@ -357,7 +357,7 @@ constexpr int kClearQwords        = 64;
 constexpr int kFillRectQwords     = 64;
 constexpr int kTextureBindQwords  = 16;
 constexpr int kTexturedRectQwords = 8;
-constexpr int kBegin2DQwords      = 8;
+constexpr int kBegin2DQwords      = 10;
 constexpr int kEnd2DQwords        = 2;
 
 // Colour + depth clear of the whole framebuffer, as a z=0 sprite with an always-pass z-test.
@@ -365,7 +365,7 @@ constexpr int kEnd2DQwords        = 2;
 void EmitClear(GifWriter & w, DrawContext ctx, const u8 color[3], bool dither);
 
 // The state a 2D overlay section opens with: always-pass z-test so it lands on top of the 3D,
-// and a re-armed ZBUF write mask in case a blended 3D batch masked it.
+// a re-armed ZBUF write mask, and ordinary source-alpha blending.
 void EmitBegin2D(GifWriter & w, DrawContext ctx);
 
 // What a 2D section closes with: TEST back to the 3D pixel tests. VU1 batches do not write TEST

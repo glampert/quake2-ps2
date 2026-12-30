@@ -624,7 +624,7 @@ Filename are reletive to the quake search path
 a null buffer will just return the file length without loading
 ============
 */
-int FS_LoadFile(const char * path, void ** buffer)
+static int FS_LoadFileImpl(const char * path, void ** buffer, void * (*allocator)(size_t))
 {
     FILE * h;
     pack_t * pak;
@@ -669,8 +669,13 @@ int FS_LoadFile(const char * path, void ** buffer)
     read_start_ms = Sys_Milliseconds();
 #endif
 
-    buf = Z_Malloc(len);
+    buf = allocator ? allocator((size_t)len) : Z_Malloc(len);
     *buffer = buf;
+    if (!buf)
+    {
+        if (h) fclose(h);
+        return -1;
+    }
 
     PS2_ProfileBegin(PS2_PROF_FS_IO);
     if (pak && pak->pkz) // [PS2_QUAKE]: a compressed pack reads (and inflates) the file itself.
@@ -697,6 +702,18 @@ int FS_LoadFile(const char * path, void ** buffer)
     PS2_LOAD_TRACE("FS_LoadFile %s: %d KB from %s in %d ms", path, (len + 1023) / 1024,
                    FS_SourceName(pak), Sys_Milliseconds() - read_start_ms); // [PS2_QUAKE]
     return len;
+}
+
+int FS_LoadFile(const char * path, void ** buffer)
+{
+    return FS_LoadFileImpl(path, buffer, NULL);
+}
+
+// Optional main-thread whole-file reader: retain the modern shared PKZ/PAK handle
+// and I/O path, but allow a cache owner to decline the temporary buffer.
+int FS_TryLoadFile(const char * path, void ** buffer, void * (*allocator)(size_t))
+{
+    return FS_LoadFileImpl(path, buffer, allocator);
 }
 
 /*

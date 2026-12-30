@@ -226,6 +226,8 @@ void SV_SpawnServer(char * server, char * spawnpoint, server_state_t serverstate
 
     strcpy(sv.name, server);
 
+    svs.local_coop_layout[0] = 0;
+
     // leave slots at start for clients only
     for (i = 0; i < maxclients->value; i++)
     {
@@ -395,12 +397,18 @@ void SV_InitGame(void)
     }
 
     svs.spawncount = rand();
-    svs.clients = Z_Malloc(sizeof(client_t) * maxclients->value);
-    svs.num_client_entities = maxclients->value * UPDATE_BACKUP * 64;
+    svs.client_capacity = (int)maxclients->value;
+    svs.clients = Z_Malloc(sizeof(client_t) * svs.client_capacity);
+    svs.local_coop = SV_LocalCoopEnabled();
+    // Only P1 receives network entity snapshots in local split-screen. The
+    // socketless second client uses authoritative game state, not its own ring.
+    // Keep sufficient history for the shared union and reject stale deltas
+    // explicitly in SV_WriteFrameToClient.
+    svs.num_client_entities = (SV_LocalCoopEnabled() ? 1 : (int)maxclients->value) * UPDATE_BACKUP * 64;
     svs.client_entities = Z_Malloc(sizeof(entity_state_t) * svs.num_client_entities);
 
     // init network stuff
-    NET_Config((maxclients->value > 1));
+    NET_Config(maxclients->value > 1 && !svs.local_coop);
 
     // heartbeats will always be sent to the id master
     svs.last_heartbeat = -99999; // send immediately

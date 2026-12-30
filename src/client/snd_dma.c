@@ -49,6 +49,18 @@ vec3_t listener_forward;
 vec3_t listener_right;
 vec3_t listener_up;
 
+// The local cooperative listener comes from the authoritative second client,
+// not from the primary client's prediction or an unrelated sound stream.
+static vec3_t listener_second_origin;
+static vec3_t listener_second_right;
+static qboolean listener_second_active;
+
+static qboolean S_IsLocalListenerEntity(int entnum)
+{
+    return entnum == cl.playernum + 1 ||
+           (listener_second_active && entnum == 2);
+}
+
 qboolean s_registering;
 
 int soundtime;   // sample PAIRS
@@ -61,6 +73,30 @@ int paintedtime; // sample PAIRS
 #define MAX_SFX (MAX_SOUNDS * 2)
 sfx_t known_sfx[MAX_SFX];
 int num_sfx;
+
+// Only caches we deliberately evicted are eligible for audible loop reload.
+// Missing/corrupt samples keep the stock behavior (no repeated synchronous
+// request for every frame), and no sfx_t layout or decoded sample changes.
+static byte s_coopEvicted[MAX_SFX];
+static unsigned s_coopLoopRetryAt[MAX_SFX];
+
+static void S_ResetCoopEviction(sfx_t *sfx)
+{
+    int slot = (int)(sfx - known_sfx);
+    s_coopEvicted[slot] = 0;
+    s_coopLoopRetryAt[slot] = 0;
+}
+
+// A valid WAV whose optional cache could not fit is also reloadable. In
+// particular, an ambient sample may have hit pressure on its first load
+// during precache rather than being evicted after a successful decode.
+void S_MarkCoopSoundDeferred(sfx_t *sfx)
+{
+    int slot = (int)(sfx - known_sfx);
+    s_coopEvicted[slot] = 1;
+    s_coopLoopRetryAt[slot] = 0;
+}
+
 
 #define MAX_PLAYSOUNDS 128
 playsound_t s_playsounds[MAX_PLAYSOUNDS];
@@ -237,6 +273,7 @@ sfx_t * S_FindName(const char * name, qboolean create)
 
     sfx = &known_sfx[i];
     memset(sfx, 0, sizeof(*sfx));
+    S_ResetCoopEviction(sfx);
     strcpy(sfx->name, name);
     sfx->registration_sequence = s_registration_sequence;
 
@@ -272,6 +309,7 @@ sfx_t * S_AliasName(char * aliasname, char * truename)
 
     sfx = &known_sfx[i];
     memset(sfx, 0, sizeof(*sfx));
+    S_ResetCoopEviction(sfx);
     strcpy(sfx->name, aliasname);
     sfx->registration_sequence = s_registration_sequence;
     sfx->truename = s;
@@ -316,6 +354,74 @@ sfx_t * S_RegisterSound(const char * name)
 
 /*
 =====================
+S_ReclaimInactiveSounds
+
+Mandatory level/render allocation retry on the main EE thread, only in local
+co-op. Release decoded PCM cache memory, never names/aliases/registrations,
+active channel data, queued events or background I/O. The heap is not locked
+by the caller. The same sound will load again through S_LoadSound when needed.
+Returns the exact allocated byte count reclaimed (no I/O or allocation here).
+=====================
+*/
+size_t S_ReclaimInactiveSounds(void)
+{
+    byte pinned[MAX_SFX];
+    playsound_t *ps;
+    sfx_t *sfx;
+    size_t reclaimed = 0;
+    int i, slot;
+
+    if (!sound_started || !SV_LocalCoopEnabled())
+        return 0;
+
+    memset(pinned, 0, sizeof(pinned));
+    for (i = 0; i < MAX_CHANNELS; i++)
+    {
+        if (channels[i].sfx)
+            pinned[channels[i].sfx - known_sfx] = 1;
+    }
+    // A queued sound holds an sfx, even before its playback channel exists.
+    // Avoid evicting it between S_StartSound and S_IssuePlaysound.
+    if (s_pendingplays.next)
+    {
+        for (ps = s_pendingplays.next; ps != &s_pendingplays; ps = ps->next)
+        {
+            if (ps->sfx)
+            {
+                slot = (int)(ps->sfx - known_sfx);
+                pinned[slot] = 1;
+            }
+        }
+    }
+
+    for (i = 0, sfx = known_sfx; i < num_sfx; i++, sfx++)
+    {
+        sfxcache_t *sc = sfx->cache;
+        if (!sc || pinned[i] || PS2_SoundLoadPending(sfx))
+            continue;
+
+        reclaimed += (size_t)sc->length * (size_t)sc->width + sizeof(*sc);
+        sfx->cache = NULL;
+        S_FreeSoundCache(sc);
+        S_MarkCoopSoundDeferred(sfx);
+    }
+    return reclaimed;
+}
+
+// A cold co-op world/model registration needs contiguous blocks, not just
+// a large total of free bytes. Retire the outgoing level's decoded PCM
+// before new world textures and alias hunks divide those blocks. The modern
+// registration then loads sound after render assets and remains reloadable.
+void S_PrepareCoopLevelAssets(void)
+{
+    if (!SV_LocalCoopEnabled()) return;
+    PS2_SoundLoadsDrain();
+    S_StopAllSounds();
+    S_ReclaimInactiveSounds();
+}
+
+/*
+=====================
 S_EndRegistration
 
 =====================
@@ -334,6 +440,7 @@ void S_EndRegistration(void)
         if (sfx->registration_sequence != s_registration_sequence)
         {                                      // don't need this sound
             S_FreeSoundCache(sfx->cache);      // may be a leftover from a server
+            S_ResetCoopEviction(sfx);
             memset(sfx, 0, sizeof(*sfx));      // that didn't finish loading
         }
         else
@@ -387,7 +494,7 @@ channel_t * S_PickChannel(int entnum, int entchannel)
         }
 
         // don't let monster sounds override player sounds
-        if (channels[ch_idx].entnum == cl.playernum + 1 && entnum != cl.playernum + 1 && channels[ch_idx].sfx)
+        if (S_IsLocalListenerEntity(channels[ch_idx].entnum) && !S_IsLocalListenerEntity(entnum) && channels[ch_idx].sfx)
             continue;
 
         if (channels[ch_idx].end - paintedtime < life_left)
@@ -413,7 +520,7 @@ S_SpatializeOrigin
 Used for spatializing channels and autosounds
 =================
 */
-void S_SpatializeOrigin(vec3_t origin, float master_vol, float dist_mult, int * left_vol, int * right_vol)
+static void S_SpatializeListener(vec3_t origin, const vec3_t listener, const vec3_t right, float master_vol, float dist_mult, int * left_vol, int * right_vol)
 {
     vec_t dot;
     vec_t dist;
@@ -427,7 +534,7 @@ void S_SpatializeOrigin(vec3_t origin, float master_vol, float dist_mult, int * 
     }
 
     // calculate stereo seperation and distance attenuation
-    VectorSubtract(origin, listener_origin, source_vec);
+    VectorSubtract(origin, listener, source_vec);
 
     dist = VectorNormalize(source_vec);
     dist -= SOUND_FULLVOLUME;
@@ -435,7 +542,7 @@ void S_SpatializeOrigin(vec3_t origin, float master_vol, float dist_mult, int * 
         dist = 0;      // close enough to be at full volume
     dist *= dist_mult; // different attenuation levels
 
-    dot = DotProduct(listener_right, source_vec);
+    dot = DotProduct(right, source_vec);
 
     if (dma.channels == 1 || !dist_mult)
     { // no attenuation = no spatialization
@@ -460,6 +567,21 @@ void S_SpatializeOrigin(vec3_t origin, float master_vol, float dist_mult, int * 
         *left_vol = 0;
 }
 
+// One shared stereo output: choose the stronger contribution per channel
+// from the two viewpoints, rather than adding duplicate copies of a sound.
+// The single-player branch retains exactly the old attenuation/panning.
+void S_SpatializeOrigin(vec3_t origin, float master_vol, float dist_mult, int * left_vol, int * right_vol)
+{
+    int left, right;
+    S_SpatializeListener(origin, listener_origin, listener_right, master_vol, dist_mult, left_vol, right_vol);
+    if (listener_second_active)
+    {
+        S_SpatializeListener(origin, listener_second_origin, listener_second_right, master_vol, dist_mult, &left, &right);
+        if (left > *left_vol) *left_vol = left;
+        if (right > *right_vol) *right_vol = right;
+    }
+}
+
 /*
 =================
 S_Spatialize
@@ -470,7 +592,7 @@ void S_Spatialize(channel_t * ch)
     vec3_t origin;
 
     // anything coming from the view entity will always be full volume
-    if (ch->entnum == cl.playernum + 1)
+    if (S_IsLocalListenerEntity(ch->entnum))
     {
         ch->leftvol = ch->master_vol;
         ch->rightvol = ch->master_vol;
@@ -808,6 +930,7 @@ S_StopAllSounds
 */
 void S_StopAllSounds(void)
 {
+    listener_second_active = false;
     int i;
 
     if (!sound_started)
@@ -877,7 +1000,9 @@ void S_AddLoopSounds(void)
         if (!sfx)
             continue; // bad sound effect
         sc = sfx->cache;
-        if (!sc)
+        // A sample absent for unrelated reasons still follows stock behavior.
+        // Our evicted loops compute audibility first, then reload on demand.
+        if (!sc && (!SV_LocalCoopEnabled() || !s_coopEvicted[sfx - known_sfx]))
             continue;
 
         num = (cl.frame.parse_entities + i) & (MAX_PARSE_ENTITIES - 1);
@@ -903,6 +1028,27 @@ void S_AddLoopSounds(void)
 
         if (left_total == 0 && right_total == 0)
             continue; // not audible
+
+        if (!sc)
+        {
+            const int slot = (int)(sfx - known_sfx);
+            const unsigned now = (unsigned)Sys_Milliseconds();
+            if (PS2_SoundLoadPending(sfx))
+                continue;
+            // Under pressure the optional reload may fail: no retry storm,
+            // but ask again if the loop is still audible and room frees up.
+            if (s_coopLoopRetryAt[slot] != 0 &&
+                (int)(now - s_coopLoopRetryAt[slot]) < 0)
+                continue;
+            sc = S_LoadSound(sfx);
+            if (!sc)
+            {
+                s_coopLoopRetryAt[slot] = now + 250;
+                continue;
+            }
+            s_coopEvicted[slot] = 0;
+            s_coopLoopRetryAt[slot] = 0;
+        }
 
         // allocate a channel
         ch = S_PickChannel(0, 0);
@@ -1045,6 +1191,7 @@ void S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
     // dma buffer while loading
     if (cls.disable_screen)
     {
+        listener_second_active = false;
         S_ClearBuffer();
         return;
     }
@@ -1057,6 +1204,19 @@ void S_Update(vec3_t origin, vec3_t forward, vec3_t right, vec3_t up)
     VectorCopy(forward, listener_forward);
     VectorCopy(right, listener_right);
     VectorCopy(up, listener_up);
+
+    listener_second_active = false;
+    if (cls.state == ca_active && SV_LocalCoopActive())
+    {
+        player_state_t second;
+        listener_second_active = SV_LocalCoopState(&second, NULL);
+        if (listener_second_active)
+        {
+            for (i = 0; i < 3; i++)
+                listener_second_origin[i] = second.pmove.origin[i] * 0.125f + second.viewoffset[i];
+            AngleVectors(second.viewangles, NULL, listener_second_right, NULL);
+        }
+    }
 
     combine = NULL;
 

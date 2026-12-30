@@ -184,6 +184,277 @@ float scr_centertime_start; // for slow victory printing
 float scr_centertime_off;
 int scr_center_lines;
 int scr_erase_center;
+// The virtual client has no parser/console of its own. Mirror private and
+// broadcast text into bounded, independently timed per-player notifications.
+#define SPLIT_NOTIFY_LINES 4
+#define SPLIT_NOTIFY_CHARS 72
+
+typedef struct
+{
+    char text[SPLIT_NOTIFY_CHARS + 1];
+    float remaining;
+} split_notify_t;
+
+static char scr_second_center[1024];
+static float scr_second_center_time;
+static split_notify_t scr_split_notify[2][SPLIT_NOTIFY_LINES];
+static int scr_split_notify_next[2];
+static qboolean scr_split_present, scr_split_hud_drawn;
+static int scr_split_last_hint[2];
+
+extern cvar_t *con_notifytime;
+
+
+// Consume a word-wrapped line without losing the remainder of long messages.
+// Retain Quake's high-bit font colours, ignore control characters, and cap
+// both the width and all copies to the supplied buffer.
+static qboolean SCR_NextCoopLine(const char **cursor, char *line, int width)
+{
+    const char *p = *cursor;
+    int n = 0, split = -1, i;
+
+    if (width <= 0 || !p || !*p)
+        return false;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == 1 || *p == 2)
+        ++p;
+    if (!*p)
+    {
+        *cursor = p;
+        return false;
+    }
+
+    while (n < width && p[n] && p[n] != '\n')
+    {
+        if (p[n] == ' ' || p[n] == '\t')
+            split = n;
+        ++n;
+    }
+    if (n == width && p[n] && p[n] != '\n' &&
+        p[n] != ' ' && p[n] != '\t' && split > 0)
+        n = split;
+
+    for (i = 0; i < n; ++i)
+    {
+        unsigned char c = (unsigned char)p[i];
+        line[i] = c < 32 ? ' ' : (char)c;
+    }
+    while (i > 0 && line[i - 1] == ' ')
+        --i;
+    line[i] = 0;
+
+    p += n;
+    while (*p == ' ' || *p == '\t' || *p == '\r')
+        ++p;
+    if (*p == '\n')
+        ++p;
+    *cursor = p;
+    return true;
+}
+
+void SCR_LocalCoopCenterPrint(const char *text)
+{
+    if (!text)
+        return;
+    strncpy(scr_second_center, text, sizeof(scr_second_center) - 1);
+    scr_second_center[sizeof(scr_second_center) - 1] = 0;
+    scr_second_center_time = scr_centertime ? scr_centertime->value : 2.5f;
+}
+
+void SCR_LocalCoopNotifyPlayer(int player, const char *text)
+{
+    char line[SPLIT_NOTIFY_CHARS + 1];
+    int width = viddef.width ? viddef.width / 8 - 2 : 40;
+
+    if (player < 0 || player > 1 || !text || !*text)
+        return;
+    if (width > SPLIT_NOTIFY_CHARS)
+        width = SPLIT_NOTIFY_CHARS;
+    if (width <= 0)
+        return;
+
+    while (SCR_NextCoopLine(&text, line, width))
+    {
+        split_notify_t *notice;
+        int n;
+        if (!line[0])
+            continue;
+        n = scr_split_notify_next[player];
+        notice = &scr_split_notify[player][n];
+        scr_split_notify_next[player] = (n + 1) % SPLIT_NOTIFY_LINES;
+        strcpy(notice->text, line);
+        notice->remaining = con_notifytime ? con_notifytime->value : 3.0f;
+    }
+}
+
+void SCR_LocalCoopNotify(const char *text)
+{
+    SCR_LocalCoopNotifyPlayer(1, text);
+}
+
+void SCR_LocalCoopClearCenter(void)
+{
+    // Do not change the ordinary single-player center-print lifecycle.
+    // The local split messages, including P1's, must not cross map/connection boundaries.
+    if (scr_split_present || SV_LocalCoopActive())
+    {
+        scr_centertime_off = 0;
+        scr_centerstring[0] = 0;
+    }
+    memset(scr_split_notify, 0, sizeof(scr_split_notify));
+    memset(scr_split_notify_next, 0, sizeof(scr_split_notify_next));
+    memset(scr_split_last_hint, 0, sizeof(scr_split_last_hint));
+    scr_second_center_time = 0;
+    scr_second_center[0] = 0;
+    scr_split_present = false;
+    scr_split_hud_drawn = false;
+}
+
+static void SCR_AgeSplitMessages(void)
+{
+    int player, i;
+    scr_centertime_off -= cls.frametime;
+    scr_second_center_time -= cls.frametime;
+    for (player = 0; player < 2; ++player)
+        for (i = 0; i < SPLIT_NOTIFY_LINES; ++i)
+            scr_split_notify[player][i].remaining -= cls.frametime;
+}
+
+static void SCR_DrawCoopLine(const char *line, int x, int y)
+{
+    while (*line)
+    {
+        re.DrawChar(x, y, (unsigned char)*line++);
+        x += 8;
+    }
+}
+
+static void SCR_DrawCoopNotifications(int player, int top, int endY)
+{
+    int visible[SPLIT_NOTIFY_LINES], count = 0, i, start;
+    const int firstY = top + 3;
+    int y = firstY;
+    int rows = (endY - firstY) / 8;
+
+    if (rows <= 0)
+        return;
+    if (rows > 3)
+        rows = 3;
+
+    for (i = 0; i < SPLIT_NOTIFY_LINES; ++i)
+    {
+        int n = (scr_split_notify_next[player] + i) % SPLIT_NOTIFY_LINES;
+        split_notify_t *notice = &scr_split_notify[player][n];
+        if (notice->remaining > 0 && notice->text[0])
+            visible[count++] = n;
+    }
+    start = count > rows ? count - rows : 0;
+    for (i = start; i < count; ++i, y += 8)
+    {
+        const char *text = scr_split_notify[player][visible[i]].text;
+        int width = (int)strlen(text) * 8;
+        if (width + 8 > viddef.width)
+            continue;  // video mode changed while a notification was pending
+        SCR_DrawCoopLine(text, 8, y);
+
+
+    }
+}
+
+static void SCR_DrawCoopCenter(int player, int y, int endY)
+{
+    const char *text = player ? scr_second_center : scr_centerstring;
+    const float remaining = player ? scr_second_center_time : scr_centertime_off;
+    char line[41];
+    int width = viddef.width / 8 - 2;
+
+    if (remaining <= 0 || width <= 0)
+        return;
+    if (width > 40)
+        width = 40;
+    while (y + 8 <= endY && SCR_NextCoopLine(&text, line, width))
+    {
+        if (line[0])
+        {
+            SCR_DrawCoopLine(line, (viddef.width - (int)strlen(line) * 8) / 2, y);
+
+
+        }
+        y += 8;
+    }
+}
+
+// Render only the victim's viewport using server authority, not a local
+// timer or the partner's stats. Leave the stock health/armor/weapon HUD alone.
+static void SCR_DrawCoopCue(int hint, int top, int height)
+{
+    const char *text = NULL;
+    int x, y, width, bodyHeight = height - 26;
+
+    switch (hint)
+    {
+        case 1: text = "You died"; break;
+        case 2: text = "Press fire to respawn"; break;
+        case 3: text = "Waiting for clear spawn"; break;
+        case 4: text = "Level complete"; break;
+        case 5: text = "Press fire to continue"; break;
+        default: break;
+    }
+
+    if (!text || bodyHeight < 24)
+        return;
+
+    width = (int)strlen(text) * 8;
+    if (width + 16 > viddef.width)
+        return;
+    x = (viddef.width - width) / 2;
+    y = top + bodyHeight / 2 - 4;
+
+    // The stock Quake font on a short black backing remains visible both
+    // on bright damage flashes and on dark CRT scenes. It is not a menu.
+    re.DrawFill(x - 8, y - 4, width + 16, 16, 0);
+    SCR_DrawCoopLine(text, x, y);
+
+}
+
+static void SCR_DrawCoopMessages(int player, int top, int height, const short *stats)
+{
+    int hint = SV_LocalCoopRespawnHint(player);
+    int bodyEnd = top + height - 26;
+    int notifyEnd = top + (bodyEnd - top) / 3;
+    const qboolean wasDead = scr_split_last_hint[player] == 1 || scr_split_last_hint[player] == 2;
+
+    // A respawn or map transition invalidates prior death-era messages;
+    // the cue itself comes solely from the current authoritative server state.
+    if (wasDead && hint != 1 && hint != 2)
+    {
+        if (player)
+            scr_second_center_time = 0;
+        else
+            scr_centertime_off = 0;
+    }
+    scr_split_last_hint[player] = hint;
+
+    if (cls.key_dest != key_game || (cl_paused && cl_paused->value) ||
+        scr_draw_loading || scr_con_current || bodyEnd <= top)
+        return;
+
+    if (hint)
+    {
+        // Messages above the cue, never behind it; while waiting for a
+        // respawn a private kill/mission notification can still be useful.
+        SCR_DrawCoopNotifications(player, top, notifyEnd);
+        SCR_DrawCoopCue(hint, top, height);
+    }
+    else
+    {
+
+        if (!(stats[STAT_LAYOUTS] & 3))
+        {
+            SCR_DrawCoopNotifications(player, top, notifyEnd);
+            SCR_DrawCoopCenter(player, notifyEnd + 2, bodyEnd);
+        }
+    }
+}
 
 /*
 ==============
@@ -200,6 +471,7 @@ void SCR_CenterPrint(const char * str)
     int i, j, l;
 
     strncpy(scr_centerstring, str, sizeof(scr_centerstring) - 1);
+    scr_centerstring[sizeof(scr_centerstring) - 1] = 0;
     scr_centertime_off = scr_centertime->value;
     scr_centertime_start = cl.time;
 
@@ -323,7 +595,9 @@ static void SCR_CalcVrect(void)
     if (scr_viewsize->value > 100)
         Cvar_Set("viewsize", "100");
 
-    size = scr_viewsize->value;
+    // Two full-width viewports consume the entire display. Keep the saved
+    // solo viewsize value intact, but skip margin/tile work in this mode.
+    size = SV_LocalCoopActive() ? 100 : scr_viewsize->value;
 
     scr_vrect.width = viddef.width * size / 100;
     scr_vrect.width &= ~7;
@@ -543,9 +817,12 @@ void SCR_DrawConsole(void)
     }
     else
     {
-        if (cls.key_dest == key_game || cls.key_dest == key_message)
+        if (cls.key_dest == key_message ||
+            (cls.key_dest == key_game && !scr_split_hud_drawn))
         {
-            Con_DrawNotify(); // only draw notify in game
+            // In split gameplay each private notification has already
+            // drawn into its own viewport. Keep stock chat and console history.
+            Con_DrawNotify();
         }
     }
 }
@@ -962,13 +1239,19 @@ SCR_ExecuteLayoutString
 
 ================
 */
-void SCR_ExecuteLayoutString(char * s)
+static void SCR_ExecuteLayoutStringForPlayer(char * s, const short *stats,
+    int playernum, int top, int height, qboolean overlay)
 {
     int x, y;
     int value;
     char * token;
     int width;
     int index;
+    // The full-screen help computer is positioned in a 320x240 virtual
+    // rectangle. Compress its vertical placement into the player's view;
+    // the stock status bar itself retains its original icon/text sizes.
+    const float yscale = (overlay && height < 240) ? height / 240.0f : 1.0f;
+    const int virtualTop = top + height / 2 - (int)(120 * yscale);
     clientinfo_t * ci;
 
     if (cls.state != ca_active || !cl.refresh_prepped)
@@ -978,7 +1261,7 @@ void SCR_ExecuteLayoutString(char * s)
         return;
 
     x = 0;
-    y = 0;
+    y = top;
     width = 3;
 
     while (s)
@@ -1006,26 +1289,26 @@ void SCR_ExecuteLayoutString(char * s)
         if (!strcmp(token, "yt"))
         {
             token = COM_Parse(&s);
-            y = atoi(token);
+            y = top + atoi(token);
             continue;
         }
         if (!strcmp(token, "yb"))
         {
             token = COM_Parse(&s);
-            y = viddef.height + atoi(token);
+            y = top + height + atoi(token);
             continue;
         }
         if (!strcmp(token, "yv"))
         {
             token = COM_Parse(&s);
-            y = viddef.height / 2 - 120 + atoi(token);
+            y = virtualTop + (int)(atoi(token) * yscale);
             continue;
         }
 
         if (!strcmp(token, "pic"))
         { // draw a pic from a stat number
             token = COM_Parse(&s);
-            value = cl.frame.playerstate.stats[atoi(token)];
+            value = stats[atoi(token)];
             if (value >= MAX_IMAGES)
                 Com_Error(ERR_DROP, "Pic >= MAX_IMAGES");
             if (cl.configstrings[CS_IMAGES + value][0]) // [PS2_QUAKE]: tested the array's address, always true.
@@ -1044,7 +1327,7 @@ void SCR_ExecuteLayoutString(char * s)
             token = COM_Parse(&s);
             x = viddef.width / 2 - 160 + atoi(token);
             token = COM_Parse(&s);
-            y = viddef.height / 2 - 120 + atoi(token);
+            y = virtualTop + (int)(atoi(token) * yscale);
             SCR_AddDirtyPoint(x, y);
             SCR_AddDirtyPoint(x + 159, y + 31);
 
@@ -1083,7 +1366,7 @@ void SCR_ExecuteLayoutString(char * s)
             token = COM_Parse(&s);
             x = viddef.width / 2 - 160 + atoi(token);
             token = COM_Parse(&s);
-            y = viddef.height / 2 - 120 + atoi(token);
+            y = virtualTop + (int)(atoi(token) * yscale);
             SCR_AddDirtyPoint(x, y);
             SCR_AddDirtyPoint(x + 159, y + 31);
 
@@ -1103,7 +1386,7 @@ void SCR_ExecuteLayoutString(char * s)
 
             sprintf(block, "%3d %3d %-12.12s", score, ping, ci->name);
 
-            if (value == cl.playernum)
+            if (value == playernum)
                 DrawAltString(x, y, block);
             else
                 DrawString(x, y, block);
@@ -1115,7 +1398,15 @@ void SCR_ExecuteLayoutString(char * s)
             token = COM_Parse(&s);
             SCR_AddDirtyPoint(x, y);
             SCR_AddDirtyPoint(x + 23, y + 23);
-            re.DrawPic(x, y, token);
+            if (yscale < 1.0f && !strcmp(token, "help"))
+            {
+                int w, h;
+                re.DrawGetPicSize(&w, &h, token);
+                if (w > 0 && h > 0)
+                    re.DrawStretchPic(x, y, w, (int)(h * yscale), token);
+            }
+            else
+                re.DrawPic(x, y, token);
             continue;
         }
 
@@ -1124,7 +1415,7 @@ void SCR_ExecuteLayoutString(char * s)
             token = COM_Parse(&s);
             width = atoi(token);
             token = COM_Parse(&s);
-            value = cl.frame.playerstate.stats[atoi(token)];
+            value = stats[atoi(token)];
             SCR_DrawField(x, y, 0, width, value);
             continue;
         }
@@ -1134,7 +1425,7 @@ void SCR_ExecuteLayoutString(char * s)
             int color;
 
             width = 3;
-            value = cl.frame.playerstate.stats[STAT_HEALTH];
+            value = stats[STAT_HEALTH];
             if (value > 25)
                 color = 0; // green
             else if (value > 0)
@@ -1142,7 +1433,7 @@ void SCR_ExecuteLayoutString(char * s)
             else
                 color = 1;
 
-            if (cl.frame.playerstate.stats[STAT_FLASHES] & 1)
+            if (stats[STAT_FLASHES] & 1)
                 re.DrawPic(x, y, "field_3");
 
             SCR_DrawField(x, y, color, width, value);
@@ -1154,7 +1445,7 @@ void SCR_ExecuteLayoutString(char * s)
             int color;
 
             width = 3;
-            value = cl.frame.playerstate.stats[STAT_AMMO];
+            value = stats[STAT_AMMO];
             if (value > 5)
                 color = 0; // green
             else if (value >= 0)
@@ -1162,7 +1453,7 @@ void SCR_ExecuteLayoutString(char * s)
             else
                 continue; // negative number = don't show
 
-            if (cl.frame.playerstate.stats[STAT_FLASHES] & 4)
+            if (stats[STAT_FLASHES] & 4)
                 re.DrawPic(x, y, "field_3");
 
             SCR_DrawField(x, y, color, width, value);
@@ -1174,13 +1465,13 @@ void SCR_ExecuteLayoutString(char * s)
             int color;
 
             width = 3;
-            value = cl.frame.playerstate.stats[STAT_ARMOR];
+            value = stats[STAT_ARMOR];
             if (value < 1)
                 continue;
 
             color = 0; // green
 
-            if (cl.frame.playerstate.stats[STAT_FLASHES] & 2)
+            if (stats[STAT_FLASHES] & 2)
                 re.DrawPic(x, y, "field_3");
 
             SCR_DrawField(x, y, color, width, value);
@@ -1191,9 +1482,9 @@ void SCR_ExecuteLayoutString(char * s)
         {
             token = COM_Parse(&s);
             index = atoi(token);
-            if (index < 0 || index >= MAX_CONFIGSTRINGS)
+            if (index < 0 || index >= MAX_STATS)
                 Com_Error(ERR_DROP, "Bad stat_string index");
-            index = cl.frame.playerstate.stats[index];
+            index = stats[index];
             if (index < 0 || index >= MAX_CONFIGSTRINGS)
                 Com_Error(ERR_DROP, "Bad stat_string index");
             DrawString(x, y, cl.configstrings[index]);
@@ -1231,7 +1522,7 @@ void SCR_ExecuteLayoutString(char * s)
         if (!strcmp(token, "if"))
         { // draw a number
             token = COM_Parse(&s);
-            value = cl.frame.playerstate.stats[atoi(token)];
+            value = stats[atoi(token)];
             if (!value)
             { // skip to endif
                 while (s && strcmp(token, "endif"))
@@ -1243,6 +1534,12 @@ void SCR_ExecuteLayoutString(char * s)
             continue;
         }
     }
+}
+
+void SCR_ExecuteLayoutString(char *s)
+{
+    SCR_ExecuteLayoutStringForPlayer(s, cl.frame.playerstate.stats, cl.playernum,
+        0, viddef.height, false);
 }
 
 /*
@@ -1273,6 +1570,107 @@ void SCR_DrawLayout(void)
     SCR_ExecuteLayoutString(cl.layout);
 }
 
+// The inventory art is shared with the existing UI, but each player has
+// separate authoritative items and selected index. Shorten the scrollable
+// list to the half-screen height instead of spilling across the divider.
+static void SCR_DrawSplitInventory(const int *inventory, const short *stats, int top, int height)
+{
+    int items[MAX_ITEMS], nitems = 0, selected = 0;
+    int i, lines, first;
+    const int panelH = height - 34;
+    const int panelW = viddef.width < 288 ? viddef.width - 8 : 280;
+    const int x = (viddef.width - panelW) / 2, y = top + 3;
+    char line[64];
+
+    if (panelH < 32)
+        return;
+    for (i = 0; i < MAX_ITEMS; ++i)
+    {
+        if (!inventory[i])
+            continue;
+        if (i == stats[STAT_SELECTED_ITEM])
+            selected = nitems;
+        items[nitems++] = i;
+    }
+    lines = (panelH - 29) / 8;
+    if (lines > 17)
+        lines = 17;
+    first = selected - lines / 2;
+    if (first > nitems - lines)
+        first = nitems - lines;
+    if (first < 0)
+        first = 0;
+
+    re.DrawStretchPic(x, y, panelW, panelH, "inventory");
+    DrawString(x + 18, y + 9, "Inventory");
+    for (i = 0; i < lines && first + i < nitems; ++i)
+    {
+        const int item = items[first + i];
+        Com_sprintf(line, sizeof(line), "%c %3i %.24s",
+            first + i == selected ? '>' : ' ', inventory[item], cl.configstrings[CS_ITEMS + item]);
+        DrawString(x + 18, y + 21 + i * 8, line);
+    }
+}
+
+static qboolean SCR_DrawSplitHud(void)
+{
+    player_state_t second;
+    byte areas[MAX_MAP_AREAS / 8];
+    const int half = viddef.height / 2;
+    int player;
+
+    if (cls.state != ca_active || !cl.refresh_prepped || !SV_LocalCoopState(&second, areas))
+    {
+        if (scr_split_present)
+            SCR_LocalCoopClearCenter();
+        return false;
+    }
+
+    scr_split_present = true;
+    scr_split_hud_drawn = true;
+    SCR_AgeSplitMessages();
+
+    for (player = 0; player < 2; ++player)
+    {
+        const short *stats = player == 0 ? cl.frame.playerstate.stats : second.stats;
+        const int top = player ? half : 0;
+        const int height = player ? viddef.height - half : half;
+
+        PS2_SetViewportScissor(0, top, viddef.width, height);
+        SCR_ExecuteLayoutStringForPlayer(cl.configstrings[CS_STATUSBAR], stats,
+            player, top, height, false);
+
+        if (stats[STAT_LAYOUTS] & 1)
+        {
+            if (player == 0)
+                SCR_ExecuteLayoutStringForPlayer(cl.layout, stats, 0, top, height, true);
+            else
+            {
+                char layout2[sizeof(cl.layout)];
+                if (SV_LocalCoopLayout(layout2, sizeof(layout2)))
+                    SCR_ExecuteLayoutStringForPlayer(layout2, stats, 1, top, height, true);
+            }
+        }
+
+        if (stats[STAT_LAYOUTS] & 2)
+        {
+            if (player == 0)
+                SCR_DrawSplitInventory(cl.inventory, stats, top, height);
+            else
+            {
+                int inventory2[MAX_ITEMS];
+                if (SV_LocalCoopInventory(inventory2))
+                    SCR_DrawSplitInventory(inventory2, stats, top, height);
+            }
+        }
+        SCR_DrawCoopMessages(player, top, height, stats);
+    }
+
+    PS2_SetViewportScissor(0, 0, viddef.width, viddef.height);
+    re.DrawFill(0, half - 1, viddef.width, 2, 0);
+    return true;
+}
+
 //=======================================================
 
 /*
@@ -1288,6 +1686,8 @@ void SCR_UpdateScreen(void)
     int i;
     int numframes;
     float separation[2] = { 0, 0 };
+
+    scr_split_hud_drawn = false;
 
     // if the screen is disabled (loading plaque is up, or vid mode changing)
     // do nothing at all
@@ -1390,18 +1790,22 @@ void SCR_UpdateScreen(void)
 
             V_RenderView(separation[i]);
 
-            SCR_DrawStats();
-            if (cl.frame.playerstate.stats[STAT_LAYOUTS] & 1)
+            if (!SCR_DrawSplitHud())
             {
-                SCR_DrawLayout();
-            }
-            if (cl.frame.playerstate.stats[STAT_LAYOUTS] & 2)
-            {
-                CL_DrawInventory();
+                SCR_DrawStats();
+                if (cl.frame.playerstate.stats[STAT_LAYOUTS] & 1)
+                {
+                    SCR_DrawLayout();
+                }
+                if (cl.frame.playerstate.stats[STAT_LAYOUTS] & 2)
+                {
+                    CL_DrawInventory();
+                }
             }
 
             SCR_DrawNet();
-            SCR_CheckDrawCenterString();
+            if (!scr_split_hud_drawn)
+                SCR_CheckDrawCenterString();
 
             if (scr_timegraph->value)
             {

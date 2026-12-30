@@ -195,6 +195,17 @@ void SetClearColor(u8 r, u8 g, u8 b);
 // 32-bit framebuffer.
 void BeginFrame(bool dither);
 
+// Current 3D viewport in native framebuffer coordinates. Ordinary frames begin
+// with the entire framebuffer, and only local split-screen code changes it.
+// The same bounds clip any subsequent 2D drawn by the client.
+struct Viewport
+{
+    int x, y, width, height;
+};
+const Viewport & CurrentViewport();
+void SetViewport(int x, int y, int width, int height);
+
+
 // Closes the frame: flushes any pending 2D and submits the command buffer.
 //
 // 'deferPresent' leaves the frame drawing for the next BeginFrame to show, trading one frame of

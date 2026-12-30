@@ -72,6 +72,17 @@ void SV_ClientPrintf(client_t * cl, int level, const char * fmt, ...)
     vsprintf(string, fmt, argptr);
     va_end(argptr);
 
+    if (svs.local_coop && (cl == svs.clients || cl == svs.clients + 1))
+    {
+        if (sv.state == ss_game && cl->state == cs_spawned)
+        {
+            extern void SCR_LocalCoopNotifyPlayer(int player, const char *text);
+            SCR_LocalCoopNotifyPlayer((int)(cl - svs.clients), string);
+        }
+        if (cl == svs.clients + 1)
+            return; // P2 has no socket or conventional client console.
+    }
+
     MSG_WriteByte(&cl->netchan.message, svc_print);
     MSG_WriteByte(&cl->netchan.message, level);
     MSG_WriteString(&cl->netchan.message, string);
@@ -115,6 +126,16 @@ void SV_BroadcastPrintf(int level, const char * fmt, ...)
             continue;
         if (cl->state != cs_spawned)
             continue;
+        if (svs.local_coop && i < 2)
+        {
+            if (sv.state == ss_game)
+            {
+                extern void SCR_LocalCoopNotifyPlayer(int player, const char *text);
+                SCR_LocalCoopNotifyPlayer(i, string);
+            }
+            if (i == 1)
+                continue;
+        }
         MSG_WriteByte(&cl->netchan.message, svc_print);
         MSG_WriteByte(&cl->netchan.message, level);
         MSG_WriteString(&cl->netchan.message, string);
@@ -215,6 +236,8 @@ void SV_Multicast(vec3_t origin, multicast_t to)
     // send the data to all relevent clients
     for (j = 0, client = svs.clients; j < maxclients->value; j++, client++)
     {
+        if (svs.local_coop && j == 1)
+            continue; // effects/sounds are sent once, in the shared PVS/PHS
         if (client->state == cs_free || client->state == cs_zombie)
             continue;
         if (client->state != cs_spawned && !reliable)
@@ -225,10 +248,14 @@ void SV_Multicast(vec3_t origin, multicast_t to)
             leafnum = CM_PointLeafnum(client->edict->s.origin);
             cluster = CM_LeafCluster(leafnum);
             area2 = CM_LeafArea(leafnum);
-            if (!CM_AreasConnected(area1, area2))
-                continue;
-            if (mask && (!(mask[cluster >> 3] & (1 << (cluster & 7)))))
-                continue;
+            if (cluster < 0 || !CM_AreasConnected(area1, area2) || !(mask[cluster >> 3] & (1 << (cluster & 7)))) {
+                // Shared rendering/audio gets effects in either player's potentially visible/hearable set.
+                if (j != 0 || !SV_LocalCoopActive()) continue;
+                leafnum = CM_PointLeafnum(svs.clients[1].edict->s.origin);
+                cluster = CM_LeafCluster(leafnum);
+                area2 = CM_LeafArea(leafnum);
+                if (cluster < 0 || !CM_AreasConnected(area1, area2) || !(mask[cluster >> 3] & (1 << (cluster & 7)))) continue;
+            }
         }
 
         if (reliable)
@@ -527,6 +554,11 @@ void SV_SendClientMessages(void)
     {
         if (!c->state)
             continue;
+        if (SV_LocalCoopEnabled() && i == 1) {
+            SZ_Clear(&c->netchan.message);
+            SZ_Clear(&c->datagram);
+            continue;
+        }
         // if the reliable message overflowed,
         // drop the client
         if (c->netchan.message.overflowed)

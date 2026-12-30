@@ -85,5 +85,6 @@ void BeginRegistration();
 // (PVS + frustum culled), submitted per texture through rs::DrawTriangles.
 // Call between gs::Begin/EndFrame.
 void RenderFrame(const refdef_t & viewDef);
+int SecondPlayerLightLevel();
 
 } // namespace ps2::view

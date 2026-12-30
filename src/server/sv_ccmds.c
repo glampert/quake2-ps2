@@ -358,11 +358,13 @@ qboolean SV_WriteServerFile(qboolean autosave)
                     newtime->tm_hour, newtime->tm_min / 10, newtime->tm_min % 10,
                     newtime->tm_mon + 1, newtime->tm_mday);
 
+        if (svs.local_coop)
+            strncat(comment, "2P: ", sizeof(comment) - 1 - strlen(comment));
         strncat(comment, sv.configstrings[CS_NAME], sizeof(comment) - 1 - strlen(comment));
     }
     else
     { // autosaved
-        Com_sprintf(comment, sizeof(comment), "ENTERING %s", sv.configstrings[CS_NAME]);
+        Com_sprintf(comment, sizeof(comment), svs.local_coop ? "2P: ENTERING %s" : "ENTERING %s", sv.configstrings[CS_NAME]);
     }
 
     memcpy(sv_savecomment, comment, sizeof(sv_savecomment)); // [PS2_QUAKE]
@@ -375,7 +377,8 @@ qboolean SV_WriteServerFile(qboolean autosave)
     // these will be things like coop, skill, deathmatch, etc
     for (var = cvar_vars; var; var = var->next)
     {
-        if (!(var->flags & CVAR_LATCH))
+        if (!(var->flags & CVAR_LATCH) &&
+            (!svs.local_coop || strcmp(var->name, "ps2_coop_keep_gear")))
         {
             continue;
         }
@@ -421,6 +424,7 @@ void SV_ReadServerFile(void)
     char name[MAX_OSPATH], string[128];
     char comment[32];
     char mapcmd[MAX_TOKEN_CHARS];
+    char keep_gear[128] = "0";
 
     Com_DPrintf("SV_ReadServerFile()\n");
 
@@ -433,6 +437,8 @@ void SV_ReadServerFile(void)
     // read the mapcmd
     SV_SaveReadBlock(mapcmd, sizeof(mapcmd), f);
 
+    // A save created before local co-op was added has no mode cvar.
+    Cvar_ForceSet("ps2_splitcoop", "0");
     // read all CVAR_LATCH cvars
     // these will be things like coop, skill, deathmatch, etc
     while (1)
@@ -441,8 +447,15 @@ void SV_ReadServerFile(void)
             break;
         SV_SaveReadBlock(string, sizeof(string), f);
         Com_DPrintf("Set %s = %s\n", name, string);
-        Cvar_ForceSet(name, string);
+        if (!strcmp(name, "ps2_coop_keep_gear"))
+            Com_sprintf(keep_gear, sizeof(keep_gear), "%s", string);
+        else
+            Cvar_ForceSet(name, string);
     }
+    // Old split saves used the stock checkpoint-gear rule. A solo save,
+    // old or new, must not alter the user's archived preference.
+    if (Cvar_VariableValue("ps2_splitcoop"))
+        Cvar_ForceSet("ps2_coop_keep_gear", keep_gear);
 
     if (!Sys_SaveClose(f, true))
         Com_Error(ERR_DROP, "%s", Sys_SaveLastError());
@@ -458,6 +471,13 @@ void SV_ReadServerFile(void)
         Com_Error(ERR_DROP, "%s", Sys_SaveLastError());
     ge->ReadGame(f);
     Sys_SaveClose(f, true);
+    // ReadGame reallocates the game edict arena. Do not retain client pointers
+    // from the old arena (the allocator may place it somewhere else).
+    {
+        int i;
+        for (i = 0; i < svs.client_capacity; ++i)
+            svs.clients[i].edict = EDICT_NUM(i + 1);
+    }
 }
 
 /*
@@ -705,6 +725,30 @@ void SV_Savegame_f(void)
     {
         Com_Printf("\nCan't savegame while dead!\n");
         return;
+    }
+
+    if (svs.local_coop)
+    {
+        const char *reason = NULL;
+        if (!SV_LocalCoopActive())
+            reason = "Both local players must be in the game to save.";
+        else
+        {
+            const int a = SV_LocalCoopRespawnHint(0), b = SV_LocalCoopRespawnHint(1);
+            if ((a >= 1 && a <= 3) || (b >= 1 && b <= 3))
+                reason = "Can't save while a player is dead or waiting to respawn.";
+        }
+        if (reason)
+        {
+            Com_Printf("%s\n", reason);
+            if (SV_LocalCoopActive())
+            {
+                extern void SCR_LocalCoopNotifyPlayer(int player, const char *text);
+                SCR_LocalCoopNotifyPlayer(0, reason);
+                SCR_LocalCoopNotifyPlayer(1, reason);
+            }
+            return;
+        }
     }
 
     dir = Cmd_Argv(1);

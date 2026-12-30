@@ -287,6 +287,8 @@ void CL_ParseMuzzleFlash(void)
 
     if (i == cl.playernum + 1)
         IN_RumbleMuzzleFlash(weapon); // [PS2_QUAKE]
+    else if (i == 2 && SV_LocalCoopActive())
+        IN_RumbleSecondMuzzleFlash(weapon); // Shared PVS event, actual P2 entity
 
     pl = &cl_entities[i];
 

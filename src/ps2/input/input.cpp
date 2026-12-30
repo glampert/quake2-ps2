@@ -108,8 +108,22 @@ constexpr int kNumButtons = static_cast<int>(sizeof(kButtonMap) / sizeof(kButton
 // Backend state
 // ------------------------------------------------------------------------------------------------
 
-// The one gamepad, polled once per frame in IN_Frame and queried by the seam below.
-static ps2::input::GamePad s_gamepad;
+// One DMA/connection state per physical port. Solo mode keeps the first
+// working controller until it disconnects; co-op reserves each connector.
+static ps2::input::GamePad s_pads[2];
+static int s_primaryPort = 0;
+static bool s_wasCoop = false;
+static u16 s_secondOldButtons = 0;
+static u16 s_secondPressed = 0;
+static u16 s_secondSuppressedButtons = 0;
+static bool s_secondSuppressFirstCmd = false;
+static bool s_primaryStickBlocked = false;
+static bool s_secondStickBlocked = false;
+static bool s_coopFocusKnown = false;
+static bool s_coopFocusBlocked = false;
+static bool s_startHeld[2] = {};
+
+ps2::input::GamePad & PrimaryPad() { return s_pads[s_primaryPort]; }
 
 // Edge-detection state for turning the button mask into key up/down events.
 static u16 s_oldButtons = 0;
@@ -208,6 +222,62 @@ void ReleaseHeldKeyboardKeys()
     }
 }
 
+bool CoopGameplayBlocked()
+{
+    return cls.key_dest != key_game || cls.disable_screen != 0.0f ||
+           cl_paused->value != 0.0f;
+}
+
+void SyncCoopInputFocus()
+{
+    if (!SV_LocalCoopEnabled())
+    {
+        s_coopFocusKnown = false;
+        s_coopFocusBlocked = false;
+        s_secondSuppressedButtons = 0;
+        s_secondSuppressFirstCmd = false;
+        s_primaryStickBlocked = false;
+        s_secondStickBlocked = false;
+        return;
+    }
+    const bool blocked = CoopGameplayBlocked();
+    if (!s_coopFocusKnown && !blocked)
+    {
+        s_coopFocusKnown = true;
+        s_coopFocusBlocked = false;
+        return; // a fresh co-op game is not a resumed menu
+    }
+    if (s_coopFocusKnown && blocked == s_coopFocusBlocked) return;
+    s_coopFocusKnown = true;
+    s_coopFocusBlocked = blocked;
+
+    // Since menu input and gameplay use the same physical P1 buttons, clear
+    // old key actions on either transition. Keep the actual physical mask so a
+    // button already down does not generate another press on resuming.
+    for (int & key : s_heldKeys)
+    {
+        if (key != 0) Key_Event(key, false, sys_frame_time);
+        key = 0;
+    }
+    s_oldButtons = PrimaryPad().Buttons();
+    ReleaseHeldKeyboardKeys();
+    s_secondOldButtons = s_pads[1].Buttons();
+    s_secondPressed = 0;
+    s_secondSuppressedButtons = static_cast<u16>(s_secondSuppressedButtons | s_secondOldButtons);
+    s_secondSuppressFirstCmd = !blocked;
+    s_primaryStickBlocked = true;
+    s_secondStickBlocked = true;
+}
+
+bool SticksNeutral(float lx, float ly, float rx, float ry)
+{
+    const bool swapped = in_swapsticks->value != 0.0f;
+    return ApplyDeadZone(swapped ? lx : rx, s_yawThreshold) == 0.0f &&
+           ApplyDeadZone(swapped ? ly : ry, s_pitchThreshold) == 0.0f &&
+           ApplyDeadZone(swapped ? rx : lx, s_sideThreshold) == 0.0f &&
+           ApplyDeadZone(swapped ? ry : ly, s_forwardThreshold) == 0.0f;
+}
+
 // Applies the current in_keyboard setting. Switching it on the first time brings
 // the driver up - the IOP modules load on demand, so a user who never wants a
 // keyboard never pays for one - and switching it off drops any held keys.
@@ -258,9 +328,11 @@ void IN_Init()
     s_sideThreshold      = Cvar_Get("joy_sidethreshold",      "0.25", CVAR_ARCHIVE);
     s_inKeyboard         = Cvar_Get("in_keyboard",            PS2_QUAKE_DEBUG ? "1" : "0", CVAR_ARCHIVE);
 
-    ps2::input::InitRumble(s_gamepad);
+    ps2::input::InitRumble(s_pads[0], s_pads[1]);
 
-    if (s_gamepad.Init())
+    const bool port1 = s_pads[0].Init(0);
+    const bool port2 = s_pads[1].Init(1);
+    if (port1 || port2)
     {
         InstallDefaultBinds();
         Com_Printf("Gamepad input initialised.\n");
@@ -273,7 +345,8 @@ void IN_Init()
 
 void IN_Shutdown()
 {
-    s_gamepad.Shutdown();
+    s_pads[0].Shutdown();
+    s_pads[1].Shutdown();
     s_keyboard.Shutdown();
 }
 
@@ -293,7 +366,76 @@ void IN_Frame()
 {
     PS2_PROFILE_SCOPED_EVENT(ps2::prof_evt::Input);
 
-    s_gamepad.Update();
+    const bool coop = SV_LocalCoopEnabled() != 0;
+    int primary = s_primaryPort;
+    if (coop)
+    {
+        s_pads[0].Update();
+        s_pads[1].Update();
+        primary = 0;
+    }
+    else
+    {
+        // Preserve the solo port selection: do not poll a second pad continuously
+        // while the first connected one can still serve the player.
+        s_pads[primary].Update();
+        if (!s_pads[primary].HasPad())
+        {
+            const int other = 1 - primary;
+            s_pads[other].Update();
+            if (s_pads[other].HasPad()) primary = other;
+        }
+    }
+
+    if (primary != s_primaryPort)
+    {
+        // Release all keys belonging to the former controller. The keyboard's
+        // held-key state and its original input path are independent.
+        for (int & key : s_heldKeys)
+        {
+            if (key != 0) Key_Event(key, false, sys_frame_time);
+            key = 0;
+        }
+        s_oldButtons = 0;
+        s_primaryPort = primary;
+        ps2::input::SelectRumblePad(PrimaryPad());
+    }
+
+    if (coop)
+    {
+        const u16 buttons = s_pads[1].Buttons();
+        const u16 pressed = s_wasCoop ? static_cast<u16>(buttons & ~s_secondOldButtons) : 0;
+        s_secondOldButtons = buttons;
+            s_secondSuppressedButtons = static_cast<u16>(s_secondSuppressedButtons & buttons);
+
+        // Start on either pad enters/leaves the same global menu; simultaneously
+        // pressing both is one transition. Unlike Escape, this bypasses the
+        // inventory/help toggle and really pauses the local world.
+        bool start1 = (PrimaryPad().Buttons() & PAD_START) != 0;
+        bool start2 = (buttons & PAD_START) != 0;
+        const bool startEdge = s_wasCoop &&
+            ((start1 && !s_startHeld[0]) || (start2 && !s_startHeld[1]));
+        s_startHeld[0] = start1;
+        s_startHeld[1] = start2;
+        if (SV_LocalCoopActive() && startEdge)
+            M_LocalCoopMenuToggle();
+
+        SyncCoopInputFocus();
+        if (SV_LocalCoopActive() && s_pads[1].HasPad() && !CoopGameplayBlocked())
+            s_secondPressed = static_cast<u16>(s_secondPressed |
+                               (pressed & ~s_secondSuppressedButtons & ~PAD_START));
+        else
+            s_secondPressed = 0;
+    }
+    else
+    {
+        s_secondOldButtons = 0;
+        s_secondPressed = 0;
+        s_startHeld[0] = s_startHeld[1] = false;
+        SyncCoopInputFocus();
+    }
+    s_wasCoop = coop;
+
     ps2::input::UpdateRumble();
 
     SyncKeyboardEnabled();
@@ -323,7 +465,7 @@ const char * IN_GamepadKeyName(const int key)
 
 void IN_Commands()
 {
-    const u16 buttons = s_gamepad.Buttons();
+    const u16 buttons = PrimaryPad().Buttons();
     const u16 changed = static_cast<u16>(buttons ^ s_oldButtons);
     if (changed != 0)
     {
@@ -335,6 +477,9 @@ void IN_Commands()
         for (int i = 0; i < kNumButtons; ++i)
         {
             const ButtonMapping & mapping = kButtonMap[i];
+            // Local co-op Start is handled once in IN_Frame, not forwarded
+            // as Escape (which would close only inventory or pop one menu).
+            if (mapping.padButton == PAD_START && SV_LocalCoopActive()) continue;
             if ((changed & mapping.padButton) == 0)
             {
                 continue;
@@ -366,6 +511,8 @@ void IN_Commands()
             Key_Event(event.key, event.down, sys_frame_time);
         }
     }
+    // A P1 menu button or keyboard event may have changed focus after IN_Frame.
+    SyncCoopInputFocus();
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -374,13 +521,23 @@ void IN_Commands()
 
 void IN_Move(usercmd_t * cmd)
 {
-    if (!s_gamepad.AnalogValid() || in_joystick->value == 0.0f)
+    if (!PrimaryPad().AnalogValid() || in_joystick->value == 0.0f)
     {
         return;
     }
     if (cls.key_dest != key_game)
     {
         return; // Sticks shouldn't drive the player while a menu/the console has focus.
+    }
+    if (SV_LocalCoopEnabled())
+    {
+        if (CoopGameplayBlocked()) return;
+        if (s_primaryStickBlocked)
+        {
+            s_primaryStickBlocked = !SticksNeutral(PrimaryPad().LeftStickX(), PrimaryPad().LeftStickY(),
+                                                    PrimaryPad().RightStickX(), PrimaryPad().RightStickY());
+            if (s_primaryStickBlocked) return;
+        }
     }
 
     const bool running = (((in_speed.state & 1) ^ static_cast<int>(cl_run->value)) != 0);
@@ -398,10 +555,10 @@ void IN_Move(usercmd_t * cmd)
 
     // in_swapsticks trades the two sticks' jobs; everything past this reads them by job.
     const bool swapped = (in_swapsticks->value != 0.0f);
-    const float lookX = swapped ? s_gamepad.LeftStickX() : s_gamepad.RightStickX();
-    const float lookY = swapped ? s_gamepad.LeftStickY() : s_gamepad.RightStickY();
-    const float moveX = swapped ? s_gamepad.RightStickX() : s_gamepad.LeftStickX();
-    const float moveY = swapped ? s_gamepad.RightStickY() : s_gamepad.LeftStickY();
+    const float lookX = swapped ? PrimaryPad().LeftStickX() : PrimaryPad().RightStickX();
+    const float lookY = swapped ? PrimaryPad().LeftStickY() : PrimaryPad().RightStickY();
+    const float moveX = swapped ? PrimaryPad().RightStickX() : PrimaryPad().LeftStickX();
+    const float moveY = swapped ? PrimaryPad().RightStickY() : PrimaryPad().LeftStickY();
 
     const float yaw = ApplyDeadZone(lookX, s_yawThreshold);
     cl.viewangles[YAW] -= yaw * s_yawSensitivity->value * lookSpeed * cl_yawspeed->value;
@@ -419,6 +576,80 @@ void IN_Move(usercmd_t * cmd)
     cmd->sidemove = static_cast<short>(static_cast<float>(cmd->sidemove) +
         (side * s_sideSensitivity->value * speed * cl_sidespeed->value));
 }
+
+// The second player never sends global JOY/AUX keys. Feed their server client
+// an ordinary usercmd and edge-triggered inventory/weapon commands instead.
+// Match the current port's shipped pad defaults, including previous weapon.
+unsigned PS2_CoopSecondMove(usercmd_t * cmd, float * angles, int elapsed)
+{
+    const auto & pad = s_pads[1];
+    u16 buttons = pad.Buttons();
+    u16 pressed = s_secondPressed;
+    s_secondPressed = 0;
+    bool analog = pad.AnalogValid();
+    float lx = pad.LeftStickX(), ly = pad.LeftStickY();
+    float rx = pad.RightStickX(), ry = pad.RightStickY();
+    cmd->msec = static_cast<byte>(std::clamp(elapsed, 0, 250));
+    cmd->lightlevel = static_cast<byte>(std::clamp(PS2_GetSplitPlayerLightLevel(), 0, 255));
+    if (CoopGameplayBlocked())
+    {
+        s_secondPressed = 0;
+        s_secondSuppressedButtons = static_cast<u16>(s_secondSuppressedButtons | buttons);
+        return 0;
+    }
+    if (s_secondSuppressFirstCmd)
+    {
+        // The server may not have called us during pause at all. Consume the
+        // first resumed command's held mask (including simulated controller
+        // input) until those buttons physically release.
+        s_secondSuppressedButtons = static_cast<u16>(s_secondSuppressedButtons | buttons);
+        s_secondSuppressFirstCmd = false;
+    }
+    s_secondSuppressedButtons = static_cast<u16>(s_secondSuppressedButtons & buttons);
+    buttons = static_cast<u16>(buttons & ~s_secondSuppressedButtons & ~PAD_START);
+    pressed = static_cast<u16>(pressed & ~s_secondSuppressedButtons & ~PAD_START);
+    if (s_secondStickBlocked && analog)
+    {
+        s_secondStickBlocked = !SticksNeutral(lx, ly, rx, ry);
+        if (s_secondStickBlocked) analog = false;
+    }
+
+    const bool running = ((buttons & PAD_L2) != 0) ^ (cl_run->value != 0.0f);
+    const float speed = running ? 2.0f : 1.0f;
+    if (analog && in_joystick->value != 0.0f)
+    {
+        const bool swapped = in_swapsticks->value != 0.0f;
+        const float lookX = swapped ? lx : rx;
+        const float lookY = swapped ? ly : ry;
+        const float moveX = swapped ? rx : lx;
+        const float moveY = swapped ? ry : ly;
+        const float lookSpeed = speed * static_cast<float>(cmd->msec) * 0.001f *
+                                (sensitivity->value / kDefaultSensitivity);
+        const float invertPitch = (m_pitch->value < 0.0f) ? -1.0f : 1.0f;
+
+        angles[YAW] -= ApplyDeadZone(lookX, s_yawThreshold) * s_yawSensitivity->value *
+                       lookSpeed * cl_yawspeed->value;
+        angles[PITCH] += ApplyDeadZone(lookY, s_pitchThreshold) * invertPitch *
+                         s_pitchSensitivity->value * lookSpeed * cl_pitchspeed->value;
+        cmd->forwardmove = static_cast<short>(-ApplyDeadZone(moveY, s_forwardThreshold) *
+                              s_forwardSensitivity->value * speed * cl_forwardspeed->value);
+        cmd->sidemove = static_cast<short>(ApplyDeadZone(moveX, s_sideThreshold) *
+                           s_sideSensitivity->value * speed * cl_sidespeed->value);
+    }
+    // A very short press between server ticks must not disappear, even on a
+    // digital pad. Subsequent ticks see only the actual held-button state.
+    const u16 effective = static_cast<u16>(buttons | pressed);
+    const int vertical = ((effective & PAD_CROSS) != 0) - ((effective & PAD_CIRCLE) != 0);
+    cmd->upmove = static_cast<short>(static_cast<float>(vertical) * speed * cl_upspeed->value);
+    if (effective & PAD_R2) cmd->buttons |= BUTTON_ATTACK;
+    if (effective & PAD_SQUARE) cmd->buttons |= BUTTON_USE;
+    if (effective) cmd->buttons |= BUTTON_ANY;
+    if (pressed & PAD_R3) angles[PITCH] = 0.0f;
+    return ((pressed & PAD_L1) ? 1u : 0u) | ((pressed & PAD_R1) ? 2u : 0u) |
+           ((pressed & PAD_UP) ? 4u : 0u) | ((pressed & PAD_LEFT) ? 8u : 0u) |
+           ((pressed & PAD_RIGHT) ? 16u : 0u) | ((pressed & PAD_DOWN) ? 32u : 0u);
+}
+
 
 // ------------------------------------------------------------------------------------------------
 // IN_Activate

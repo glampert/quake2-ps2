@@ -157,6 +157,9 @@ void S_PaintChannels(int endtime);
 // ps2::heap::MemTag::Audio so the memory overlay can show it as its own pool - so it must
 // be released with this rather than Z_Free. Null-safe.
 void S_FreeSoundCache(sfxcache_t * sc);
+// Main-thread local-coop pressure relief. Returns decoded bytes released.
+size_t S_ReclaimInactiveSounds(void);
+void S_MarkCoopSoundDeferred(sfx_t * sfx);
 
 // picks a channel based on priorities, empty slots, number of channels
 channel_t * S_PickChannel(int entnum, int entchannel);

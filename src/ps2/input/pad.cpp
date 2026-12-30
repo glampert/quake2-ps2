@@ -15,6 +15,7 @@ namespace ps2::input {
 namespace {
 
 constexpr int kPadSlot = 0; // First (only) slot - no multitap
+static int s_openPorts = 0;
 
 // Motor mapping for padSetActAlign: byte 0 of the padSetActDirect array drives
 // actuator 0 (the small motor), byte 1 actuator 1 (the large one); 0xFF leaves
@@ -39,56 +40,42 @@ bool GamePad::Connected(int state)
     return (state == PAD_STATE_STABLE) || (state == PAD_STATE_FINDCTP1);
 }
 
-bool GamePad::Init()
+bool GamePad::Init(int port)
 {
-    // The pad driver lives on the IOP: the boot code brings up the serial and pad modules
-    // and libpad (or finds them running), then this opens both connectors. Connection and
-    // analog mode switching are asynchronous and polled per frame in Update().
+    // StartPadDriver starts the ROM/OPL pad modules only once; each object owns
+    // just its port's DMA area. padEnd is called after the last port closes.
     if (!ps2::sys::StartPadDriver())
     {
         Com_Printf("WARNING: no pad driver - gamepad disabled!\n");
         return false;
     }
 
-    bool anyOpen = false;
-    for (int port = 0; port < kPortCount; ++port)
+    m_port = port;
+    m_portOpen = (padPortOpen(m_port, kPadSlot, m_dmaArea) != 0);
+    if (!m_portOpen)
     {
-        m_portOpen[port] = (padPortOpen(port, kPadSlot, m_dmaArea[port]) != 0);
-        if (m_portOpen[port])
-        {
-            anyOpen = true;
-        }
-        else
-        {
-            Com_Printf("WARNING: padPortOpen failed on port %d!\n", port + 1);
-        }
-    }
-    if (!anyOpen)
-    {
-        Com_Printf("WARNING: no pad port opened - gamepad disabled!\n");
+        Com_Printf("WARNING: padPortOpen failed on port %d!\n", m_port + 1);
         return false;
     }
 
+    ++s_openPorts;
     m_status = Status::Disconnected;
     return true;
 }
 
 void GamePad::Shutdown()
 {
-    if (m_status != Status::Unavailable)
+    if (m_portOpen)
     {
         SetMotors(false, 0);
-        for (int port = 0; port < kPortCount; ++port)
-        {
-            if (m_portOpen[port])
-            {
-                padPortClose(port, kPadSlot);
-                m_portOpen[port] = false;
-            }
-        }
-        padEnd();
-        m_status = Status::Unavailable;
+        padPortClose(m_port, kPadSlot);
+        m_portOpen = false;
+        if (--s_openPorts == 0)
+            padEnd();
     }
+    m_status = Status::Unavailable;
+    m_buttons = 0;
+    m_analogValid = false;
 }
 
 void GamePad::Update()
@@ -100,30 +87,12 @@ void GamePad::Update()
         return;
     }
 
-    if (m_status == Status::Disconnected)
-    {
-        // No pad in use: take the first port, in connector order, that has one.
-        int found = -1;
-        for (int port = 0; port < kPortCount && found < 0; ++port)
-        {
-            if (m_portOpen[port] && Connected(padGetState(port, kPadSlot)))
-            {
-                found = port;
-            }
-        }
-        if (found < 0)
-        {
-            return;
-        }
-        m_port = found;
-    }
-
     const int state = padGetState(m_port, kPadSlot);
 
     switch (m_status)
     {
     case Status::Disconnected:
-        if (Connected(state)) // Found above; the state is from the same poll.
+        if (Connected(state))
         {
             // Pads boot in digital mode; request DualShock (analog sticks) if the
             // device supports it, locked so the MODE button can't switch it back.
@@ -143,9 +112,10 @@ void GamePad::Update()
     {
         if (state == PAD_STATE_DISCONN)
         {
-            // Unplugged mid-switch. Back to watching both ports, or a pad left in the
-            // other one would never be picked up.
+            // Unplugged mid-switch. Wait for this port to reconnect.
             m_status = Status::Disconnected;
+            m_buttons = 0;
+            m_hasMotors = false;
             break;
         }
         const unsigned char request = padGetReqState(m_port, kPadSlot);
@@ -155,9 +125,10 @@ void GamePad::Update()
 
             // Only a pad with an analog mode can have motors, and they take their
             // mapping after the mode is set - the mode switch resets it.
-            if (padInfoAct(m_port, kPadSlot, -1, 0) > 0 &&
-                padSetActAlign(m_port, kPadSlot, kMotorAlign) == 1)
+            if (padInfoAct(m_port, kPadSlot, -1, 0) > 0)
             {
+                m_motorAlignAttempts = 1;
+                m_motorAlignPending = (padSetActAlign(m_port, kPadSlot, kMotorAlign) == 1);
                 m_status = Status::SettingMotors;
             }
             else
@@ -172,13 +143,38 @@ void GamePad::Update()
         if (state == PAD_STATE_DISCONN)
         {
             m_status = Status::Disconnected;
+            m_buttons = 0;
+            m_hasMotors = false;
+            m_motorAlignPending = false;
         }
-        else if (Connected(state)) // No longer executing the request.
+        else if (Connected(state))
         {
-            m_hasMotors = (padGetReqState(m_port, kPadSlot) == PAD_RSTAT_COMPLETE);
-            m_sentSmall = kMotorsUnknown;
-            m_status = Status::Ready;
-            Com_DPrintf("Gamepad vibration motors %s.\n", m_hasMotors ? "enabled" : "failed to enable");
+            // The serial driver can report stable before its request status
+            // settles. Do not mark the motors permanently unavailable while
+            // padSetActAlign is merely BUSY; poll this port/slot's completion.
+            const unsigned char request = padGetReqState(m_port, kPadSlot);
+            if (m_motorAlignPending && request == PAD_RSTAT_COMPLETE)
+            {
+                m_hasMotors = true;
+                m_sentSmall = kMotorsUnknown;
+                m_status = Status::Ready;
+                Com_DPrintf("Gamepad port %d vibration motors enabled.\n", m_port + 1);
+            }
+            else if (!m_motorAlignPending || request == PAD_RSTAT_FAILED)
+            {
+                m_motorAlignPending = false;
+                if (m_motorAlignAttempts < 3)
+                {
+                    ++m_motorAlignAttempts;
+                    m_motorAlignPending = (padSetActAlign(m_port, kPadSlot, kMotorAlign) == 1);
+                }
+                else
+                {
+                    m_hasMotors = false;
+                    m_status = Status::Ready;
+                    Com_DPrintf("Gamepad port %d vibration motor alignment failed.\n", m_port + 1);
+                }
+            }
         }
         break;
 
@@ -225,10 +221,11 @@ void GamePad::SetMotors(bool smallOn, u8 largeSpeed)
     // Laid out per kMotorAlign. Not a request like padSetActAlign: padman just
     // stores the values and sends them to the motors with every poll from then on.
     const char direct[6] = { static_cast<char>(small), static_cast<char>(largeSpeed), 0, 0, 0, 0 };
-    padSetActDirect(m_port, kPadSlot, direct);
-
-    m_sentSmall = small;
-    m_sentLarge = largeSpeed;
+    if (padSetActDirect(m_port, kPadSlot, direct) == 1)
+    {
+        m_sentSmall = small;
+        m_sentLarge = largeSpeed;
+    } // A failed RPC does not count as sent; retry on the next poll.
 }
 
 } // namespace ps2::input

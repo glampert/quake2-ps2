@@ -134,6 +134,7 @@ void * PS2_ZMalloc(size_t sizeBytes);
 void PS2_ZFree(void * ptr, size_t sizeBytes);
 
 void * PS2_AudioMalloc(size_t sizeBytes);
+void * PS2_AudioTryMalloc(size_t sizeBytes);
 void PS2_AudioFree(void * ptr, size_t sizeBytes);
 
 #ifdef __cplusplus

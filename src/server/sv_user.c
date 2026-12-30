@@ -497,7 +497,7 @@ void SV_ExecuteUserCommand(char * s)
             break;
         }
 
-    if (!u->name && sv.state == ss_game)
+    if (!u->name && sv.state == ss_game && !SV_LocalCoopPaused())
         ge->ClientCommand(sv_player);
 
     //	SV_EndRedirect ();
@@ -514,6 +514,8 @@ USER CMD EXECUTION
 void SV_ClientThink(client_t * cl, usercmd_t * cmd)
 
 {
+    if (SV_LocalCoopPaused())
+        return;
     cl->commandMsec -= cmd->msec;
 
     if (cl->commandMsec < 0 && sv_enforcetime->value)
@@ -629,7 +631,7 @@ void SV_ExecuteClientMessage(client_t * cl)
                 return;
             }
 
-            if (!sv_paused->value)
+            if (!sv_paused->value && !SV_LocalCoopPaused())
             {
                 net_drop = cl->netchan.dropped;
                 if (net_drop < 20)
@@ -653,7 +655,10 @@ void SV_ExecuteClientMessage(client_t * cl)
                 SV_ClientThink(cl, &newcmd);
             }
 
-            cl->lastcmd = newcmd;
+            if (SV_LocalCoopPaused())
+                memset(&cl->lastcmd, 0, sizeof(cl->lastcmd));
+            else
+                cl->lastcmd = newcmd;
             break;
 
         case clc_stringcmd:

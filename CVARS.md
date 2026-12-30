@@ -13,9 +13,9 @@ picture.
 - **Menu** marks the cvars the game menu's video options page sets
   ([vid.cpp](src/ps2/renderer/vid.cpp)); the page says which apply live and which need a
   map load or a restart.
-- **—** in the release column means the cvar is not registered at all there: the code that
+- **вЂ”** in the release column means the cvar is not registered at all there: the code that
   reads it is compiled out with `PS2_QUAKE_DEBUG` / `PS2_QUAKE_PROFILE`. Archived cvars never
-  get a **—**. Every build registers them, even where nothing reads them, because the quit
+  get a **вЂ”**. Every build registers them, even where nothing reads them, because the quit
   drops an archived cvar the build never registered from `config.cfg`.
 
 ## Renderer: video and frame
@@ -93,7 +93,7 @@ picture.
 | `ps2_show_vramstats` | `1` | `0` | Arch. | Texture heap occupancy and per-frame uploads panel. |
 | `ps2_show_drawstats` | `1` | `0` | Arch. | Nodes, surfaces, triangles, batches, entities, particles and dlights per frame. |
 | `ps2_show_profile` | `1` | `0` | Arch. | Per-stage frame timings panel; does nothing in release, where the profiler is compiled out. |
-| `ps2_frame_log` | `0` | — | | Log per-frame timings and counters to `<gamedir>/frame_log.qflg` (binary, written by a background thread), for the `frame_log` scripts; `decode_qflg.py` turns it into text. Profiling builds; a disc build on a console has nowhere to write it. |
+| `ps2_frame_log` | `0` | вЂ” | | Log per-frame timings and counters to `<gamedir>/frame_log.qflg` (binary, written by a background thread), for the `frame_log` scripts; `decode_qflg.py` turns it into text. Profiling builds; a disc build on a console has nowhere to write it. |
 | `ps2_logfile` | `0` | `0` | | Copy the console, `Sys_Error` and the reports printed before it (pipeline hang dump, stack traces, out-of-memory stats) to `quake2.log` next to `baseq2/`, one open/append/close per write so a hang leaves the log on the drive. A `Sys_Error` and the reports before it are written even at `0`, so a console crash always leaves `quake2.log` with the header and the report. Defaults to `1` in a build with `PS2_QUAKE_LOAD_TRACE` set to 1. The Options menu's debug page sets it. A disc build writes it to the emulator's `host:` (beside the image in PCSX2), and on a console nowhere. |
 | `ps2_perftest` | `0` | `0` | Arch. | Unattended perf run: plays the attract demos with the frame log on, then quits; does nothing in release, where the profiler is compiled out. The debug page's "start perf test" sets it. |
 
@@ -133,6 +133,9 @@ picture.
 | `joy_forwardthreshold` | `0.25` | `0.25` | Arch. | Move stick vertical dead zone. |
 | `joy_sidethreshold` | `0.25` | `0.25` | Arch. | Move stick horizontal dead zone. |
 | `in_rumble` | `1` | `1` | Arch. | Gamepad force feedback (the Options menu's "gamepad rumble"). |
+| `in_rumble2` | `1` | `1` | Arch. | Enable force feedback for the second local player. |
+| `in_rumble_intensity` | `1` | `1` | Arch. | P1 motor intensity, 0 to 1. |
+| `in_rumble2_intensity` | `1` | `1` | Arch. | P2 motor intensity, 0 to 1. |
 | `in_rumbledebug` | `0` | `0` | | Print each rumble effect as it starts. |
 | `in_keyboard` | `1` | `0` | Arch. | Bring up the USB keyboard driver (one-shot; the IOP modules load once). A keyboard is polled every frame while in use (a key within 10 s, or one held), four times a second otherwise. A disc build has no keyboard driver, and ignores it. |
 | `in_keyboarddebug` | `0` | `0` | | Print every raw USB scan code the keyboard driver delivers. |
@@ -151,16 +154,16 @@ code's memory with the map cycle).
 
 | Cvar | Debug | Release | Flags | Description |
 | --- | --- | --- | --- | --- |
-| `ps2_testcube` | `0` | — | | Draw the spinning textured cube, a VU1 path smoke test. |
-| `ps2_testcube_tess` | `8` | — | | Cube face tessellation (N x N quads), to exercise chunked batch submission. |
-| `ps2_testcube_vram_tex_eviction` | `0` | — | | Slide the cube's textures through a window that forces VRAM evictions and re-uploads. |
-| `ps2_testcube_vulerp` | `0` | — | | Draw the cube through the MD2 keyframe-lerp VU path. |
-| `ps2_testcin` | `0` | — | | Play every stock cinematic in turn. |
-| `ps2_testaio` | `0` | — | | Background loader self-test: a fixed file list read through the loader and through `FS_LoadFile` and compared, as the drive is and throttled to 900 KB/s, with a main-thread read timed every frame meanwhile; ends in `AioTest: PASS`/`FAIL`, then quits unless `ps2_test_quit` is 0. |
-| `ps2_testmaps` | `0` | — | | Load all 39 stock maps in order, logging memory use per map; a map that takes over 240 s to load is skipped. Debug and profiling builds. The debug page's "start map cycle" sets it. |
-| `ps2_testmaps_dwell` | `8` | — | | Seconds `ps2_testmaps` stays in each map once loaded. |
-| `ps2_testsaves` | `0` | — | | Save game test: 1 = the boot drive (host files under PCSX2), 2 = the boot drive and the memory card, 3 = load an earlier run's save from the boot drive only. |
-| `ps2_test_quit` | `1` | — | | Quit the game when the perf test, the map cycle or the save test finishes; 0 keeps it up, with the test's cvar back at 0, for the next test. The debug page's "quit after a test" sets it. |
+| `ps2_testcube` | `0` | вЂ” | | Draw the spinning textured cube, a VU1 path smoke test. |
+| `ps2_testcube_tess` | `8` | вЂ” | | Cube face tessellation (N x N quads), to exercise chunked batch submission. |
+| `ps2_testcube_vram_tex_eviction` | `0` | вЂ” | | Slide the cube's textures through a window that forces VRAM evictions and re-uploads. |
+| `ps2_testcube_vulerp` | `0` | вЂ” | | Draw the cube through the MD2 keyframe-lerp VU path. |
+| `ps2_testcin` | `0` | вЂ” | | Play every stock cinematic in turn. |
+| `ps2_testaio` | `0` | вЂ” | | Background loader self-test: a fixed file list read through the loader and through `FS_LoadFile` and compared, as the drive is and throttled to 900 KB/s, with a main-thread read timed every frame meanwhile; ends in `AioTest: PASS`/`FAIL`, then quits unless `ps2_test_quit` is 0. |
+| `ps2_testmaps` | `0` | вЂ” | | Load all 39 stock maps in order, logging memory use per map; a map that takes over 240 s to load is skipped. Debug and profiling builds. The debug page's "start map cycle" sets it. |
+| `ps2_testmaps_dwell` | `8` | вЂ” | | Seconds `ps2_testmaps` stays in each map once loaded. |
+| `ps2_testsaves` | `0` | вЂ” | | Save game test: 1 = the boot drive (host files under PCSX2), 2 = the boot drive and the memory card, 3 = load an earlier run's save from the boot drive only. |
+| `ps2_test_quit` | `1` | вЂ” | | Quit the game when the perf test, the map cycle or the save test finishes; 0 keeps it up, with the test's cvar back at 0, for the next test. The debug page's "quit after a test" sets it. |
 
 ## Engine cvars with PS2-specific defaults
 
@@ -173,3 +176,10 @@ Registered by id's code rather than the backend, but set up or read differently 
 | `s_khz` | `22` | `22` | Arch. | Sound output rate: 11, 22 or 44 (kHz); anything else falls back to 22. |
 | `sensitivity` | `3` | `3` | Arch. | The right stick's turning and looking speed, as a multiple of the default 3: 6 turns twice as fast (the Options menu's "camera rotation speed", 1 to 11). There is no mouse. |
 | `m_pitch` | `0.022` | `0.022` | Arch. | Only its sign is read: negative flips the right stick's up and down (the Options menu's "invert look Y axis"), as win32's joystick code did with the mouse inverted. |
+
+## Local cooperative campaign
+
+| Cvar | Debug | Release | Flags | Description |
+| --- | --- | --- | --- | --- |
+| `ps2_splitcoop` | `0` | `0` | Latch | Enable the local two-player campaign with `coop 1` and `maxclients 2`; set by the game menu. |
+| `ps2_coop_keep_gear` | `0` | `0` | Arch. | Preserve owned weapons and ammo from death for each local player; saved with the campaign. |

@@ -34,6 +34,8 @@ edict_t * g_edicts;
 
 cvar_t * deathmatch;
 cvar_t * coop;
+cvar_t * ps2_splitcoop;
+cvar_t * ps2_coop_keep_gear;
 cvar_t * dmflags;
 cvar_t * skill;
 cvar_t * fraglimit;
@@ -348,6 +350,26 @@ G_RunFrame
 Advances the world by 0.1 seconds
 ================
 */
+void G_LocalCoopInventory(int *items)
+{
+    memcpy(items, game.clients[1].pers.inventory,
+           sizeof(game.clients[1].pers.inventory));
+}
+
+// Entering an actual shared menu discards pending button edges. This is
+// independent of weapon state and never advances the authoritative world.
+void G_LocalCoopClearInput(void)
+{
+    int i;
+    if (game.maxclients != 2) return;
+    for (i = 1; i <= 2; ++i)
+    {
+        gclient_t *cl = g_edicts[i].client;
+        if (!cl) continue;
+        cl->buttons = cl->oldbuttons = cl->latched_buttons = 0;
+    }
+}
+
 void G_RunFrame(void)
 {
     int i;

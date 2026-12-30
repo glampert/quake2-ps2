@@ -290,7 +290,7 @@ void SetUpTextureSampling(const refdef_t & viewDef)
     }
 
     const float halfFovY    = math::DegToRad(viewDef.fov_y) * 0.5f;
-    const float focalPixels = 0.5f * static_cast<float>(gs::Height()) * math::Cosf(halfFovY) / math::Sinf(halfFovY);
+    const float focalPixels = 0.5f * static_cast<float>(rs::CurrentViewport().height) * math::Cosf(halfFovY) / math::Sinf(halfFovY);
     const float lodK        = s_mipBias->value - std::log2(focalPixels);
 
     // TEX1.K is signed fixed point with four fraction bits, in 12 bits.
@@ -458,9 +458,13 @@ void SetupFrame(const refdef_t & viewDef)
 {
     PS2_Assert(viewDef.width > 0 && viewDef.height > 0);
 
-    lm::BeginFrame();
-
-    PS2_PROFILE_ONLY(s_drawStats = {});
+    // Profile statistics describe the entire video frame. The second local
+    // eye appends work to the first eye's counters rather than hiding them.
+    if (viewDef.localPlayer != 2)
+    {
+        lm::BeginFrame();
+        PS2_PROFILE_ONLY(s_drawStats = {});
+    }
     s_alphaSurfaceCount = 0;
     s_alphaEntityMatrixCount = 0;
 
@@ -492,8 +496,9 @@ void SetupFrame(const refdef_t & viewDef)
 
     const float fovY    = math::DegToRad(viewDef.fov_y);
     const float aspect  = static_cast<float>(viewDef.width) / static_cast<float>(viewDef.height);
-    const float screenW = static_cast<float>(gs::Width());
-    const float screenH = static_cast<float>(gs::Height());
+    const rs::Viewport & viewport = rs::CurrentViewport();
+    const float screenW = static_cast<float>(viewport.width);
+    const float screenH = static_cast<float>(viewport.height);
 
     const math::Mat4 view = math::LookAt(eye, target, up);
     const math::Mat4 proj = math::PerspectiveProjection(fovY, aspect, screenW, screenH, kZNear, kZFar);
@@ -1324,6 +1329,10 @@ void DrawLightmapChains(const SurfaceDrawState & base)
 // 150, which is what the software renderer's mono light value worked out to.
 // Written straight into cvar_t::value, as ref_gl's R_SetLightLevel does: this
 // runs every frame and the cvar's string form is never read.
+// P1 keeps the original r_lightlevel cvar, while local P2 needs its own
+// sample so a player hidden in darkness is not judged by a partner's light.
+static int s_secondPlayerLightLevel = 128;
+
 void SetLightLevel(const refdef_t & viewDef)
 {
     if (viewDef.rdflags & RDF_NOWORLDMODEL)
@@ -1339,7 +1348,16 @@ void SetLightLevel(const refdef_t & viewDef)
     if (shadeLight[1] > brightest) { brightest = shadeLight[1]; }
     if (shadeLight[2] > brightest) { brightest = shadeLight[2]; }
 
-    s_lightLevel->value = 150.0f * brightest;
+    const float sampled = 150.0f * brightest;
+    if (viewDef.localPlayer == 2)
+    {
+        s_secondPlayerLightLevel = sampled >= 255.0f ? 255 :
+                                   sampled <= 0.0f ? 0 : static_cast<int>(sampled);
+    }
+    else
+    {
+        s_lightLevel->value = sampled;
+    }
 }
 
 // ------------------------------------------------------------------------------------------------
@@ -1361,11 +1379,10 @@ Q_ALWAYS_INLINE u8 BlendChannelToByte(const float channel)
 // refdef_t::blend (SV_CalcBlend in p_view.c), as one blended rectangle over
 // the finished 3D scene.
 //
-// Fills the whole framebuffer rather than the refdef's view rectangle, which
-// is where ref_gl's viewport put it: the 3D path here sets no scissor, so at
-// scr_viewsize < 100 the scene has already been drawn over the border that
-// SCR_TileClear laid down, and tinting only the rectangle would leave that
-// overdrawn border untinted.
+// In ordinary rendering the viewport remains the entire framebuffer, as in
+// the original PS2 path, including any border scr_viewsize < 100 requests.
+// In split-screen it is the active eye's native scissor rectangle; a damage
+// or power-up flash must never tint the other player's view.
 //
 // This opens the deferred 2D batch, which is what puts it under the HUD: every
 // 2D primitive the client draws after re.RenderFrame returns appends to the
@@ -1381,7 +1398,8 @@ void RenderBlendedOverlay(const refdef_t & viewDef)
         return; // Fully transparent: nothing to tint.
     }
 
-    rs::FillRect(0, 0, gs::Width(), gs::Height(),
+    const rs::Viewport & viewport = rs::CurrentViewport();
+    rs::FillRect(viewport.x, viewport.y, viewport.width, viewport.height,
                  BlendChannelToByte(viewDef.blend[0]),
                  BlendChannelToByte(viewDef.blend[1]),
                  BlendChannelToByte(viewDef.blend[2]),
@@ -2448,6 +2466,16 @@ void RenderEntities(const refdef_t & viewDef, const bool isTranslucentPass)
     {
         const entity_t & entity = viewDef.entities[e];
 
+        // Shared entity and effect lists feed both eyes. Its local owner
+        // does not see their own third-person body (nor the other's gun),
+        // while the partner is drawn with all ordinary world depth tests.
+        if (viewDef.localPlayer &&
+            (entity.localOwner == viewDef.localPlayer ||
+             (entity.localOwner < 0 && entity.localOwner != -viewDef.localPlayer)))
+        {
+            continue;
+        }
+
         // Translucents draw after every solid, so they blend over a finished
         // opaque scene rather than whatever happened to be drawn so far.
         const bool translucent = (entity.flags & RF_TRANSLUCENT) != 0;
@@ -2541,6 +2569,7 @@ void Init()
 
 void BeginRegistration()
 {
+    s_secondPlayerLightLevel = 128;
     PS2_PROFILE_ONLY(s_drawStats = {});
 
     // New map: forget the previous map's clusters so the first frame re-marks.
@@ -2702,9 +2731,23 @@ SphereCull FrustumCullsSphere(const vec3_t center, const float radius)
     return allInside ? SphereCull::Inside : SphereCull::Straddling;
 }
 
+int SecondPlayerLightLevel()
+{
+    return s_secondPlayerLightLevel;
+}
+
 void RenderFrame(const refdef_t & viewDef)
 {
     PS2_PROFILE_SCOPED_EVENT(prof_evt::View);
+
+    if (viewDef.localPlayer)
+    {
+        rs::SetViewport(viewDef.x, viewDef.y, viewDef.width, viewDef.height);
+    }
+    else
+    {
+        s_secondPlayerLightLevel = 128;
+    }
 
     SetupFrame(viewDef);
 
@@ -2743,6 +2786,13 @@ void RenderFrame(const refdef_t & viewDef)
     // Nothing to draw: hands the light at the camera back to the game code.
     // Where ref_gl's R_RenderFrame calls R_SetLightLevel.
     SetLightLevel(viewDef);
+
+    // The blend belonged to this viewport too, but the client draws its
+    // own HUD and shared menus next in native framebuffer coordinates.
+    if (viewDef.localPlayer)
+    {
+        rs::SetViewport(0, 0, gs::Width(), gs::Height());
+    }
 }
 
 } // namespace ps2::view

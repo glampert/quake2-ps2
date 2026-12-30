@@ -111,6 +111,14 @@ void ResampleSfx(sfx_t * sfx, int inrate, int inwidth, byte * data)
 S_LoadSound
 ==============
 */
+static void * S_TryCoopSoundBuffer(size_t bytes)
+{
+    void *data = PS2_AudioTryMalloc(bytes);
+    if (!data && S_ReclaimInactiveSounds() != 0)
+        data = PS2_AudioTryMalloc(bytes);
+    return data;
+}
+
 sfxcache_t * S_LoadSound(sfx_t * s)
 {
     char namebuffer[MAX_QPATH];
@@ -153,16 +161,20 @@ sfxcache_t * S_LoadSound(sfx_t * s)
     if (!s_registering && PS2_SoundLoadAsync(s, namebuffer))
         return NULL;
 
-    size = FS_LoadFile(namebuffer, (void **)&data);
+    const qboolean coop = SV_LocalCoopEnabled();
+    size = coop ? FS_TryLoadFile(namebuffer, (void **)&data, S_TryCoopSoundBuffer)
+                : FS_LoadFile(namebuffer, (void **)&data);
 
     if (!data)
     {
+        if (coop) S_MarkCoopSoundDeferred(s);
         Com_DPrintf("Couldn't load %s\n", namebuffer);
         return NULL;
     }
 
     sc = S_FinishLoadSound(s, data, size); // [PS2_QUAKE]
-    FS_FreeFile(data);
+    if (coop) PS2_AudioFree(data, (size_t)size);
+    else FS_FreeFile(data);
     return sc;
 }
 
@@ -209,7 +221,22 @@ sfxcache_t * S_FinishLoadSound(sfx_t * s, byte * data, int size)
     // game, and inside the zone it was invisible behind the generic "Quake"
     // memtag. Tagging it ps2::heap::MemTag::Audio puts it on its own row in the memory
     // overlay. Freed by S_FreeSoundCache, never Z_Free.
-    sc = s->cache = PS2_AudioMalloc(len + sizeof(sfxcache_t));
+    if (SV_LocalCoopEnabled())
+    {
+        const size_t bytes = (size_t)len + sizeof(sfxcache_t);
+        // Keep the modern PCM format and loader. If this optional sound does
+        // not fit, drop inactive cache entries, retry once, and let the normal
+        // pending playback/loop retry behavior handle a fully pinned heap.
+        sc = PS2_AudioTryMalloc(bytes);
+        if (!sc && S_ReclaimInactiveSounds() != 0)
+            sc = PS2_AudioTryMalloc(bytes);
+        s->cache = sc;
+        if (!sc) S_MarkCoopSoundDeferred(s);
+    }
+    else
+    {
+        sc = s->cache = PS2_AudioMalloc(len + sizeof(sfxcache_t));
+    }
     if (!sc)
     {
         return NULL;

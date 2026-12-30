@@ -45,6 +45,16 @@ dlight_t r_dlights[MAX_DLIGHTS];
 
 int r_numentities;
 entity_t r_entities[MAX_ENTITIES];
+static qboolean r_splitScene;
+static player_state_t r_second_current, r_second_previous;
+static int r_second_frame;
+static qboolean r_second_valid;
+
+void V_LocalCoopClear(void)
+{
+    r_second_valid = false;
+    r_splitScene = false;
+}
 
 int r_numparticles;
 particle_t r_particles[MAX_PARTICLES];
@@ -66,6 +76,7 @@ void V_ClearScene(void)
     r_numdlights = 0;
     r_numentities = 0;
     r_numparticles = 0;
+    r_splitScene = SV_LocalCoopActive();
 }
 
 /*
@@ -75,7 +86,8 @@ V_AddEntity
 */
 void V_AddEntity(entity_t * ent)
 {
-    if (r_numentities >= MAX_ENTITIES)
+    // Reserve room for the second player's first-person model.
+    if (r_numentities >= MAX_ENTITIES - (r_splitScene ? 1 : 0))
     {
         return;
     }
@@ -354,6 +366,36 @@ CL_PrepRefresh
 Call before entering a new level, or after changing dlls
 =================
 */
+// Local co-op cold registration: large alias hunks must find a single
+// contiguous heap run. Register the largest MD2 assets before smaller
+// models and their skins split that run. Get the raw file size from the
+// pack directory without opening/reading the file data. The ordinary pass
+// still populates model_draw[] and touches the same complete assets.
+static void CL_CoopReserveLargeModels(void)
+{
+    struct { int index; int bytes; } large[MAX_MODELS];
+    int count = 0, i, j, bytes;
+    for (i = 1; i < MAX_MODELS && cl.configstrings[CS_MODELS+i][0]; ++i)
+    {
+        const char *path = cl.configstrings[CS_MODELS+i];
+        const char *extension = strrchr(path, '.');
+        if (!extension || strcmp(extension, ".md2") || path[0] == '#') continue;
+        bytes = FS_LoadFile(path, NULL);
+        if (bytes < 128 * 1024) continue;
+        for (j = count; j > 0 && large[j-1].bytes < bytes; --j)
+            large[j] = large[j-1];
+        large[j].index = i;
+        large[j].bytes = bytes;
+        ++count;
+    }
+    for (i = 0; i < count; ++i)
+    {
+        re.RegisterModel(cl.configstrings[CS_MODELS+large[i].index]);
+        SCR_UpdateScreen();
+        Sys_SendKeyEvents();
+    }
+}
+
 void CL_PrepRefresh(void)
 {
     char mapname[32];
@@ -376,7 +418,9 @@ void CL_PrepRefresh(void)
     // register models, pics, and skins
     Com_Printf("Map: %s\r", mapname);
     SCR_UpdateScreen();
+    if (SV_LocalCoopEnabled()) S_PrepareCoopLevelAssets();
     re.BeginRegistration(mapname);
+    if (SV_LocalCoopEnabled()) CL_CoopReserveLargeModels();
     Com_Printf("                                     \r");
 
 #ifdef PS2_QUAKE
@@ -585,6 +629,118 @@ void SCR_DrawCrosshair(void)
 V_RenderView
 ==================
 */
+// Build the second camera from the local server, not from P1's prediction.
+// Hold previous authoritative state for interpolation and snap on teleport
+// or a skipped snapshot. Both views share the single world/entity build.
+static qboolean V_RenderLocalCoop(void)
+{
+    player_state_t second;
+    byte areas[MAX_MAP_AREAS / 8] = {0};
+    refdef_t a, b;
+    float lerp;
+    int i, half;
+    entity_t gun;
+    vrect_t previous;
+
+    if (!SV_LocalCoopState(&second, areas))
+    {
+        r_second_valid = false;
+        return false;
+    }
+
+    if (!r_second_valid || r_second_frame != cl.frame.serverframe)
+    {
+        if (r_second_valid && r_second_frame + 1 == cl.frame.serverframe)
+            r_second_previous = r_second_current;
+        else
+            r_second_previous = second;
+        r_second_frame = cl.frame.serverframe;
+        r_second_valid = true;
+    }
+    r_second_current = second;
+    for (i = 0; i < 3; ++i)
+        if (abs(r_second_previous.pmove.origin[i] - second.pmove.origin[i]) > 256 * 8)
+            r_second_previous = second;
+
+    lerp = cl.lerpfrac;
+    a = cl.refdef;
+    b = cl.refdef;
+    half = viddef.height / 2;
+    a.localPlayer = 1;
+    b.localPlayer = 2;
+    a.x = b.x = 0;
+    a.y = 0;
+    b.y = half;
+    a.width = b.width = viddef.width;
+    a.height = half;
+    b.height = viddef.height - half;
+    if (a.fov_x < 1 || a.fov_x > 179)
+        a.fov_x = 90;
+    a.fov_y = CalcFov(a.fov_x, a.width, a.height);
+    b.fov_x = r_second_previous.fov + lerp * (second.fov - r_second_previous.fov);
+    if (b.fov_x < 1 || b.fov_x > 179)
+        b.fov_x = 90;
+    b.fov_y = CalcFov(b.fov_x, b.width, b.height);
+
+    for (i = 0; i < 3; ++i)
+    {
+        const float oldpos = r_second_previous.pmove.origin[i] * 0.125f + r_second_previous.viewoffset[i];
+        const float newpos = second.pmove.origin[i] * 0.125f + second.viewoffset[i];
+        b.vieworg[i] = oldpos + lerp * (newpos - oldpos) + 1.0f / 16;
+        b.viewangles[i] = LerpAngle(r_second_previous.viewangles[i], second.viewangles[i], lerp)
+                       + LerpAngle(r_second_previous.kick_angles[i], second.kick_angles[i], lerp);
+    }
+    for (i = 0; i < 4; ++i)
+        b.blend[i] = cl_add_blend->value ? second.blend[i] : 0;
+    b.rdflags = second.rdflags;
+    b.areabits = areas;
+
+    re.RenderFrame(&a);
+
+    memset(&gun, 0, sizeof(gun));
+    if (cl_add_entities->value && cl_gun->value && second.fov <= 90 &&
+        second.gunindex > 0 && second.gunindex < MAX_MODELS &&
+        cl.model_draw[second.gunindex] && b.num_entities < MAX_ENTITIES)
+    {
+        gun.model = cl.model_draw[second.gunindex];
+        gun.frame = second.gunframe;
+        gun.oldframe = (second.gunframe && r_second_previous.gunindex == second.gunindex)
+                       ? r_second_previous.gunframe : gun.frame;
+        gun.backlerp = 1.0f - lerp;
+        gun.flags = RF_MINLIGHT | RF_DEPTHHACK | RF_WEAPONMODEL;
+        gun.localOwner = -2;
+        for (i = 0; i < 3; ++i)
+        {
+            gun.origin[i] = b.vieworg[i] + r_second_previous.gunoffset[i]
+                            + lerp * (second.gunoffset[i] - r_second_previous.gunoffset[i]);
+            gun.oldorigin[i] = gun.origin[i];
+            gun.angles[i] = b.viewangles[i] +
+                LerpAngle(r_second_previous.gunangles[i], second.gunangles[i], lerp);
+        }
+        b.entities[b.num_entities++] = gun;
+    }
+    re.RenderFrame(&b);
+
+    // Like the Quake I split-screen mode, only a living, active local
+    // player gets their crosshair. Do not draw one under death/respawn
+    // or intermission cues, and do not hide the surviving player's aim.
+    previous = scr_vrect;
+    scr_vrect.x = a.x; scr_vrect.y = a.y; scr_vrect.width = a.width; scr_vrect.height = a.height;
+    if (cl.frame.playerstate.stats[STAT_HEALTH] > 0 && !SV_LocalCoopRespawnHint(0))
+    {
+        SCR_DrawCrosshair();
+    }
+    scr_vrect.y = b.y; scr_vrect.height = b.height;
+    if (second.stats[STAT_HEALTH] > 0 && !SV_LocalCoopRespawnHint(1))
+    {
+        SCR_DrawCrosshair();
+    }
+    scr_vrect = previous;
+    SCR_AddDirtyPoint(0, 0);
+    SCR_AddDirtyPoint(viddef.width - 1, viddef.height - 1);
+    return true;
+}
+
 void V_RenderView(float stereo_separation)
 {
     extern int entitycmpfnc(const entity_t *, const entity_t *);
@@ -668,6 +824,7 @@ void V_RenderView(float stereo_separation)
         cl.refdef.vieworg[1] += 1.0 / 16;
         cl.refdef.vieworg[2] += 1.0 / 16;
 
+        cl.refdef.localPlayer = 0;
         cl.refdef.x = scr_vrect.x;
         cl.refdef.y = scr_vrect.y;
         cl.refdef.width = scr_vrect.width;
@@ -709,6 +866,8 @@ void V_RenderView(float stereo_separation)
               (int (*)(const void *, const void *))entitycmpfnc);
     }
 
+    if (V_RenderLocalCoop())
+        return;
     re.RenderFrame(&cl.refdef);
 
     if (cl_stats->value)

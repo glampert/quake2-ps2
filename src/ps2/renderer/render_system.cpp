@@ -72,6 +72,14 @@ static bool s_frameStarted = false;
 // name it.
 static gs::DrawContext s_drawCtx = gs::DrawContext::Ctx1;
 
+// CPU state records the viewport of the ordered command stream, even while
+// a previous view is still running on VU1/GS. The two eyes do not rewrite
+// global GS registers out-of-band from that stream.
+static Viewport s_viewport{};
+static float s_viewCenterX = 2048.0f;
+static float s_viewCenterY = 2048.0f;
+
+
 // Whether a 2D section is accumulating. Distinct from a block being open: the clear opens a block
 // of its own, and a 2D section can outlive a block across a split.
 static bool s_in2D = false;
@@ -477,6 +485,42 @@ void FlushPending2D()
     // section just closed may still be sampled by draws nothing has sent. FenceGs clears it.
 }
 
+const Viewport & CurrentViewport()
+{
+    return s_viewport;
+}
+
+void SetViewport(const int x, const int y, const int width, const int height)
+{
+    PS2_AssertMsg(s_frameStarted, "SetViewport outside a frame!");
+    if (!s_frameStarted) { return; }
+    const bool valid = x >= 0 && y >= 0 && width > 0 && height > 0 &&
+                       width <= gs::Width() && height <= gs::Height() &&
+                       x <= gs::Width() - width && y <= gs::Height() - height;
+    PS2_AssertMsg(valid, "SetViewport outside the framebuffer!");
+    if (!valid) { return; }
+
+    if (s_viewport.x == x && s_viewport.y == y && s_viewport.width == width && s_viewport.height == height)
+    {
+        return;
+    }
+
+    // Close the previous 2D section before changing its clip. The new scissor
+    // is a DIRECT block in the same VIF chain, with the block's usual FLUSH to
+    // keep the preceding VU1 batch ordered before it. No independent DMA kick
+    // or GS fence is introduced, so the existing command-buffer overlap stays
+    // in place. The frame clear already cleared depth for both disjoint eyes.
+    FlushPending2D();
+    gs::GifWriter & clip = OpenGifBlock(2 + kBlockTailQwords);
+    clip.SetRegister(gs::ContextReg(GS_REG_SCISSOR, s_drawCtx),
+                     GS_SET_SCISSOR(x, x + width - 1, y, y + height - 1));
+    CloseGifBlock();
+
+    s_viewport = { x, y, width, height };
+    s_viewCenterX = 2048.0f + static_cast<float>(x) + static_cast<float>(width) * 0.5f;
+    s_viewCenterY = 2048.0f + static_cast<float>(y) + static_cast<float>(height) * 0.5f;
+}
+
 void FillRect(const int x, const int y, const int width, const int height,
               const u8 r, const u8 g, const u8 b, const u8 a)
 {
@@ -672,6 +716,13 @@ void BeginFrame(const bool dither)
 
     cmdbuf::BeginFrame();
 
+    // EndFrame restores the viewport before flipping contexts. Keep the
+    // ordinary full-screen path's GS state and packet unchanged.
+    s_viewport = { 0, 0, gs::Width(), gs::Height() };
+    s_viewCenterX = 2048.0f + static_cast<float>(gs::Width()) * 0.5f;
+    s_viewCenterY = 2048.0f + static_cast<float>(gs::Height()) * 0.5f;
+
+
     // The clear is the first thing in the frame, so the VU1 world that follows in the same buffer
     // cannot land on an uncleared framebuffer whatever the two GIF paths do.
     gs::GifWriter & clear = OpenGifBlock(kClearBlockQwords);
@@ -689,6 +740,9 @@ void BeginFrame(const bool dither)
 void EndFrame(const bool deferPresent)
 {
     PS2_AssertMsg(s_frameStarted, "EndFrame without BeginFrame!");
+    // Never leave a partial scissor in the context that will be used again
+    // two frames later, including a HUD that exited without restoring it.
+    SetViewport(0, 0, gs::Width(), gs::Height());
     s_frameStarted = false;
 
     // Close whatever 2D accumulated since the last flush, so it lands on top.
@@ -1007,8 +1061,7 @@ void BeginDrawChain(const math::Mat4 & mvp, DrawFlags flags, const vu1::LerpCons
     constants->gsScale    = { 2048.0f, 2048.0f, depthScale, 1.0f - vu1::kVuClipShrink };
     // .w is the clipper's distance scale, read by nothing else - the screen mapping
     // uses .xyz only. See vu1::kVuClipDistScale.
-    constants->gsOffset   = { 2048.0f + static_cast<float>(gs::Width())  * 0.5f,
-                              2048.0f + static_cast<float>(gs::Height()) * 0.5f,
+    constants->gsOffset   = { s_viewCenterX, s_viewCenterY,
                               depthOffset, vu1::kVuClipDistScale };
     // The constant guard band scale, then in its qword's spare lane the turbulent animation
     // phase, which only a warped batch reads. See vu1::FrameConstants.

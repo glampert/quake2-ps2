@@ -837,6 +837,7 @@ void CL_AddPacketEntities(frame_t * frame)
     int autoanim;
     clientinfo_t * ci;
     unsigned int effects, renderfx;
+    const qboolean split = SV_LocalCoopActive();
 
     // bonus items rotate at a fixed rate
     autorotate = anglemod(cl.time / 10);
@@ -851,6 +852,7 @@ void CL_AddPacketEntities(frame_t * frame)
         s1 = &cl_parse_entities[(frame->parse_entities + pnum) & (MAX_PARSE_ENTITIES - 1)];
 
         cent = &cl_entities[s1->number];
+        ent.localOwner = (split && s1->number > 0 && s1->number <= 2) ? s1->number : 0;
 
         effects = s1->effects;
         renderfx = s1->renderfx;
@@ -1028,7 +1030,10 @@ void CL_AddPacketEntities(frame_t * frame)
             else if (effects & EF_TRACKERTRAIL)                //PGM
                 V_AddLight(ent.origin, 225, -1.0, -1.0, -1.0); //PGM
 
-            continue;
+            // In local co-op the partner's viewport must see this body.
+            if (!split)
+                continue;
+            ent.flags &= ~RF_VIEWERMODEL;
         }
 
         // if set to invisible, skip
@@ -1328,6 +1333,7 @@ void CL_AddViewWeapon(player_state_t * ps, player_state_t * ops)
     }
 
     gun.flags = RF_MINLIGHT | RF_DEPTHHACK | RF_WEAPONMODEL;
+    gun.localOwner = SV_LocalCoopActive() ? -1 : 0;
     gun.backlerp = 1.0 - cl.lerpfrac;
     VectorCopy(gun.origin, gun.oldorigin); // don't lerp at all
     V_AddEntity(&gun);

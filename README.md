@@ -948,11 +948,26 @@ them already. The Options menu's "reset defaults" puts them back too: `default.c
 | Select | `` ` `` | `` ` `` (console toggle) |
 
 The Options menu's "customize controls" page is about these buttons: each action shows the
-button bound to it, by name ("R2", "d-pad up", "triangle"), cross on a row then a button
+button bound to it, by name ("R2", "d-pad up", "triangle"), including separate next and previous weapon actions. Cross on a row then a button
 rebinds it, and triangle clears it. While the page waits for a button, every button sends its
 in-game key, so the bind lands where the button fires in play; start cancels. A keyboard's
 binds are neither shown nor cleared there, since the keyboard uses `default.cfg`'s PC layout
 as it is. The mouse look and keyboard look rows are gone, as nothing reads them here.
+
+### Local split-screen cooperative campaign
+
+Connect two controllers and choose **GAME → 2-player split-screen**. Select a difficulty
+and optionally enable **keep weapons/ammo** to retain each player's own weapons and ammunition
+after death. The default retains the original cooperative level-entry checkpoint rules.
+Both players share a campaign and stereo audio, with separate views, HUDs, inventory and rumble.
+Either Start button pauses both players; player 1 navigates the menu. Player 2 uses the default
+pad layout above, sharing the stick settings; independent rebinding for player 2 is not provided.
+Both player states are saved in the usual save slots (marked `2P`). Manual saves require both
+players alive. The same memory-card directory and configuration are used for solo and co-op.
+Local co-op may take longer to load a map because it releases level-local rendering and idle
+audio caches to make room for both players. Network multiplayer uses the existing server path.
+See [local co-op verification](src/tools/scripts/make_split_smoke_config.py) for disposable
+PCSX2 smoke configurations.
 
 **Rumble.** [rumble.cpp](src/ps2/input/rumble.cpp) plays force feedback on the pad's two
 motors: the small one is on/off, a light buzz, and the large one has a variable speed for

@@ -364,7 +364,7 @@ CL_Pause_f
 void CL_Pause_f(void)
 {
     // never pause in multiplayer
-    if (Cvar_VariableValue("maxclients") > 1 || !Com_ServerState())
+    if ((Cvar_VariableValue("maxclients") > 1 && !SV_LocalCoopActive()) || !Com_ServerState())
     {
         Cvar_SetValue("paused", 0);
         return;
@@ -610,9 +610,17 @@ CL_ClearState
 */
 void CL_ClearState(void)
 {
+    // Skipping a CIN sends nextserver while its file/read-ahead ring is still
+    // open. Serverdata can then clear cl without passing through disconnect.
+    // Close it before memset loses the FILE*, its async tickets and scratch.
+    // Natural completion/disconnect already stop the cinematic and leave no file.
+    if (cl.cinematic_file || cl.cinematictime > 0)
+        SCR_StopCinematic();
     S_StopAllSounds();
     CL_ClearEffects();
     CL_ClearTEnts();
+    SCR_LocalCoopClearCenter();
+    V_LocalCoopClear();
 
     // wipe the entire cl structure
     memset(&cl, 0, sizeof(cl));
@@ -1426,9 +1434,19 @@ void CL_RequestNextDownload(void)
         precache_check = TEXTURE_CNT + 999;
     }
 
-    //ZOID
-    CL_RegisterSounds();
-    CL_PrepRefresh();
+    // In local co-op, reserve large contiguous render hunks first. Sound
+    // cache entries are optional/reloadable and fit around them afterward.
+    // The usual single-player (and network) registration order is unchanged.
+    if (SV_LocalCoopEnabled())
+    {
+        CL_PrepRefresh();
+        CL_RegisterSounds();
+    }
+    else
+    {
+        CL_RegisterSounds();
+        CL_PrepRefresh();
+    }
 
     MSG_WriteByte(&cls.netchan.message, clc_stringcmd);
     MSG_WriteString(&cls.netchan.message, va("begin %i\n", precache_spawncount));

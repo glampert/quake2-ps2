@@ -42,6 +42,19 @@ void PF_Unicast(edict_t * ent, qboolean reliable)
     if (p < 1 || p > maxclients->value)
         return;
 
+    if (p == 2 && svs.local_coop)
+    {
+        if (sv.multicast.cursize > 1 && sv.multicast.data[0] == svc_layout)
+        {
+            size_t len = (size_t)sv.multicast.cursize - 1;
+            if (len >= sizeof(svs.local_coop_layout))
+                len = sizeof(svs.local_coop_layout) - 1;
+            memcpy(svs.local_coop_layout, sv.multicast.data + 1, len);
+            svs.local_coop_layout[len] = 0;
+        }
+        SZ_Clear(&sv.multicast);
+        return;
+    }
     client = svs.clients + (p - 1);
 
     if (reliable)
@@ -130,6 +143,11 @@ void PF_centerprintf(edict_t * ent, const char * fmt, ...)
     vsprintf(msg, fmt, argptr);
     va_end(argptr);
 
+    if (n == 2 && svs.local_coop && sv.state == ss_game && svs.clients[1].state == cs_spawned) {
+        extern void SCR_LocalCoopCenterPrint(const char *);
+        SCR_LocalCoopCenterPrint(msg);
+        return;
+    }
     MSG_WriteByte(&sv.multicast, svc_centerprint);
     MSG_WriteString(&sv.multicast, msg);
     PF_Unicast(ent, true);

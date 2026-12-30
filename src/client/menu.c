@@ -130,7 +130,10 @@ void M_PushMenu(void (*draw)(void), const char * (*key)(int k))
 {
     int i;
 
-    if (Cvar_VariableValue("maxclients") == 1 && Com_ServerState())
+    // A second local player shares this console and its pause menu. Do not
+    // require both clients to have finished spawning before freezing the
+    // local server; an ordinary network multiplayer server is never paused.
+    if ((Cvar_VariableValue("maxclients") == 1 || SV_LocalCoopEnabled()) && Com_ServerState())
     {
         Cvar_Set("paused", "1");
     }
@@ -200,6 +203,28 @@ void M_PopMenu(void)
 
     if (!m_menudepth)
         M_ForceMenuOff();
+    else if (SV_LocalCoopEnabled() && Com_ServerState())
+        Cvar_Set("paused", "1");
+}
+
+// Either physical Start button operates the same global pause menu.
+// Bypass Key_Event(K_ESCAPE), which intentionally closes only the first
+// player's inventory/help overlay when playing. Ordinary Back still pops
+// one menu page, so the shared world remains paused on all nested pages.
+void M_LocalCoopMenuToggle(void)
+{
+    if (!SV_LocalCoopActive())
+        return;
+
+    if (cls.key_dest == key_menu)
+        M_ForceMenuOff();
+    else if (cls.key_dest == key_game || cls.key_dest == key_console)
+        M_Menu_Main_f();
+}
+
+qboolean M_LocalCoopMenuOpen(void)
+{
+    return cls.key_dest == key_menu && m_menudepth > 0 && SV_LocalCoopEnabled();
 }
 
 const char * Default_MenuKey(menuframework_s * m, int key)
@@ -736,6 +761,7 @@ char * bindnames[][2] =
 {
   { "+attack", "attack" },
   { "weapnext", "next weapon" },
+  { "weapprev", "prev weapon" }, // [PS2_QUAKE]: expose both directions on the gamepad.
   { "+forward", "walk forward" },
   { "+back", "backpedal" },
   { "+left", "turn left" },
@@ -785,6 +811,7 @@ static const char * M_GamepadKeyName(int keynum)
 static menuframework_s s_keys_menu;
 static menuaction_s s_keys_attack_action;
 static menuaction_s s_keys_change_weapon_action;
+static menuaction_s s_keys_prev_weapon_action; // [PS2_QUAKE]: previous weapon binding.
 static menuaction_s s_keys_walk_forward_action;
 static menuaction_s s_keys_backpedal_action;
 static menuaction_s s_keys_turn_left_action;
@@ -932,6 +959,15 @@ static void Keys_MenuInit(void)
     s_keys_change_weapon_action.generic.ownerdraw = DrawKeyBindingFunc;
     s_keys_change_weapon_action.generic.localdata[0] = ++i;
     s_keys_change_weapon_action.generic.name = bindnames[s_keys_change_weapon_action.generic.localdata[0]][1];
+
+    // [PS2_QUAKE]: previous weapon uses the same remapping flow as next weapon.
+    s_keys_prev_weapon_action.generic.type = MTYPE_ACTION;
+    s_keys_prev_weapon_action.generic.flags = QMF_GRAYED;
+    s_keys_prev_weapon_action.generic.x = 0;
+    s_keys_prev_weapon_action.generic.y = y += 9;
+    s_keys_prev_weapon_action.generic.ownerdraw = DrawKeyBindingFunc;
+    s_keys_prev_weapon_action.generic.localdata[0] = ++i;
+    s_keys_prev_weapon_action.generic.name = bindnames[s_keys_prev_weapon_action.generic.localdata[0]][1];
 
     s_keys_walk_forward_action.generic.type = MTYPE_ACTION;
     s_keys_walk_forward_action.generic.flags = QMF_GRAYED;
@@ -1105,6 +1141,7 @@ static void Keys_MenuInit(void)
 
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_attack_action);
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_change_weapon_action);
+    Menu_AddItem(&s_keys_menu, (void *)&s_keys_prev_weapon_action); // [PS2_QUAKE]
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_walk_forward_action);
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_backpedal_action);
     Menu_AddItem(&s_keys_menu, (void *)&s_keys_turn_left_action);
@@ -1214,6 +1251,10 @@ static menuslider_s s_options_sfxvolume_slider;
 static menuslider_s s_options_musicvolume_slider; // [PS2_QUAKE]
 static menulist_s s_options_joystick_box;
 static menulist_s s_options_rumble_box; // [PS2_QUAKE]
+static menuaction_s s_options_rumble_settings_action;
+static menuframework_s s_rumble_menu;
+static menulist_s s_rumble_toggle[2];
+static menuslider_s s_rumble_intensity[2];
 static menulist_s s_options_swapsticks_box; // [PS2_QUAKE]
 static menulist_s s_options_cdvolume_box;
 static menulist_s s_options_quality_list;
@@ -1257,6 +1298,81 @@ static void JoystickFunc(void * unused)
 static void RumbleFunc(void * unused)
 {
     Cvar_SetValue("in_rumble", s_options_rumble_box.curvalue);
+}
+
+static void RumbleToggleFunc(void *item)
+{
+    menulist_s *box = (menulist_s *)item;
+    Cvar_SetValue(box->generic.localdata[0] ? "in_rumble2" : "in_rumble", box->curvalue);
+}
+
+static void RumbleIntensityFunc(void *item)
+{
+    menuslider_s *slider = (menuslider_s *)item;
+    Cvar_SetValue(slider->generic.localdata[0] ? "in_rumble2_intensity" : "in_rumble_intensity",
+                  slider->curvalue / 10.0f);
+}
+
+static void Rumble_MenuDraw(void)
+{
+    const char *title = "rumble settings";
+
+    M_Banner("m_banner_options");
+    Menu_DrawString(viddef.width / 2 - (int)strlen(title) * 4,
+                    s_rumble_menu.y - 20, title);
+    Menu_AdjustCursor(&s_rumble_menu, 1);
+    Menu_Draw(&s_rumble_menu);
+}
+
+static const char *Rumble_MenuKey(int key)
+{
+    return Default_MenuKey(&s_rumble_menu, key);
+}
+
+static void RumbleSettingsFunc(void *unused)
+{
+    static const char *yesno[] = { "no", "yes", 0 };
+    static const char *toggle_names[] = { "P1 rumble", "P2 rumble" };
+    static const char *intensity_names[] = { "P1 intensity", "P2 intensity" };
+    const int players = SV_LocalCoopActive() ? 2 : 1;
+    int i;
+
+    (void)unused;
+    s_rumble_menu.x = viddef.width / 2;
+    s_rumble_menu.nitems = 0;
+    s_rumble_menu.cursor = 0;
+    for (i = 0; i < players; ++i)
+    {
+        menulist_s *box = &s_rumble_toggle[i];
+        menuslider_s *slider = &s_rumble_intensity[i];
+        box->generic.type = MTYPE_SPINCONTROL;
+        box->generic.x = 0;
+        box->generic.y = i * 25;
+        box->generic.name = players == 1 ? "gamepad rumble" : toggle_names[i];
+        box->generic.callback = RumbleToggleFunc;
+        box->generic.localdata[0] = i;
+        box->itemnames = yesno;
+        box->curvalue = Cvar_VariableValue(i ? "in_rumble2" : "in_rumble") != 0;
+        Menu_AddItem(&s_rumble_menu, box);
+
+        slider->generic.type = MTYPE_SLIDER;
+        slider->generic.x = 0;
+        slider->generic.y = i * 25 + 10;
+        slider->generic.name = players == 1 ? "rumble intensity" : intensity_names[i];
+        slider->generic.statusbar = "left/right to adjust vibration intensity";
+        slider->generic.localdata[0] = i;
+        slider->generic.callback = RumbleIntensityFunc;
+        slider->minvalue = 0;
+        slider->maxvalue = 10;
+        slider->curvalue = Cvar_VariableValue(i ? "in_rumble2_intensity" : "in_rumble_intensity") * 10.0f;
+        if (slider->curvalue < slider->minvalue)
+            slider->curvalue = slider->minvalue;
+        if (slider->curvalue > slider->maxvalue)
+            slider->curvalue = slider->maxvalue;
+        Menu_AddItem(&s_rumble_menu, slider);
+    }
+    Menu_Center(&s_rumble_menu);
+    M_PushMenu(Rumble_MenuDraw, Rumble_MenuKey);
 }
 
 // [PS2_QUAKE]: move with the right stick and look with the left (ps2/input/input.cpp).
@@ -1345,6 +1461,10 @@ static void ControlsResetDefaultsFunc(void * unused)
     // [PS2_QUAKE]: default.cfg's unbindall cleared the pad's binds too, and it binds only the
     // keyboard again: put back the pad's defaults, which the backend installs at boot.
     IN_InstallDefaultBinds();
+    Cvar_SetValue("in_rumble", 1);
+    Cvar_SetValue("in_rumble2", 1);
+    Cvar_SetValue("in_rumble_intensity", 1);
+    Cvar_SetValue("in_rumble2_intensity", 1);
 
     ControlsSetMenuItemValues();
 }
@@ -1658,9 +1778,17 @@ void Options_MenuInit(void)
     s_options_rumble_box.generic.type = MTYPE_SPINCONTROL;
     s_options_rumble_box.generic.x = 0;
     s_options_rumble_box.generic.y = 110;
-    s_options_rumble_box.generic.name = "gamepad rumble";
+    s_options_rumble_box.generic.name = SV_LocalCoopActive() ? "P1 rumble" : "gamepad rumble";
     s_options_rumble_box.generic.callback = RumbleFunc;
     s_options_rumble_box.itemnames = yesno_names;
+
+    // Use the existing blank row so the original options list fits every
+    // supported video mode. The detailed page hides P2 settings in solo.
+    s_options_rumble_settings_action.generic.type = MTYPE_ACTION;
+    s_options_rumble_settings_action.generic.x = 0;
+    s_options_rumble_settings_action.generic.y = 120;
+    s_options_rumble_settings_action.generic.name = "rumble settings";
+    s_options_rumble_settings_action.generic.callback = RumbleSettingsFunc;
 
     s_options_customize_options_action.generic.type = MTYPE_ACTION;
     s_options_customize_options_action.generic.x = 0;
@@ -1706,6 +1834,7 @@ void Options_MenuInit(void)
     Menu_AddItem(&s_options_menu, (void *)&s_options_joystick_box);
     Menu_AddItem(&s_options_menu, (void *)&s_options_swapsticks_box); // [PS2_QUAKE]
     Menu_AddItem(&s_options_menu, (void *)&s_options_rumble_box);
+    Menu_AddItem(&s_options_menu, (void *)&s_options_rumble_settings_action);
     Menu_AddItem(&s_options_menu, (void *)&s_options_customize_options_action);
     Menu_AddItem(&s_options_menu, (void *)&s_options_defaults_action);
     Menu_AddItem(&s_options_menu, (void *)&s_options_console_action);
@@ -1714,6 +1843,8 @@ void Options_MenuInit(void)
 
 void Options_MenuDraw(void)
 {
+    // Refresh the quick toggle in case it changed in the detail page.
+    s_options_rumble_box.curvalue = Cvar_VariableValue("in_rumble") != 0;
     M_Banner("m_banner_options");
     Menu_AdjustCursor(&s_options_menu, 1);
     Menu_Draw(&s_options_menu);
@@ -2239,6 +2370,11 @@ static menuframework_s s_game_menu;
 static menuaction_s s_easy_game_action;
 static menuaction_s s_medium_game_action;
 static menuaction_s s_hard_game_action;
+static menuaction_s s_split_game_action;
+static menuframework_s s_split_skill_menu;
+static menuaction_s s_split_skill_actions[4];
+static menulist_s s_split_keep_gear_box;
+static int s_split_last_skill = 1;
 static menuaction_s s_load_game_action;
 static menuaction_s s_save_game_action;
 static menuaction_s s_credits_action;
@@ -2247,37 +2383,162 @@ static menulist_s s_save_device_box; // [PS2_QUAKE]
 
 void CL_WriteConfiguration(void); // [PS2_QUAKE]: cl_main.c
 
-static void StartGame(void)
+static void StartGame(qboolean split)
 {
     // disable updates and start the cinematic going
     cl.servercount = -1;
     M_ForceMenuOff();
     Cvar_SetValue("deathmatch", 0);
-    Cvar_SetValue("coop", 0);
+    Cvar_SetValue("coop", split ? 1 : 0);
+    Cvar_SetValue("ps2_splitcoop", split ? 1 : 0);
+    Cvar_SetValue("maxclients", split ? 2 : 1);
 
     Cvar_SetValue("gamerules", 0); //PGM
 
-    Cbuf_AddText("loading ; killserver ; wait ; newgame\n");
+    // The retail newgame alias always resets maxclients to one.
+    if (split)
+        Cbuf_AddText(va("loading ; killserver ; wait ; set deathmatch 0 ; set coop 1 ; set maxclients 2 ; set ps2_splitcoop 1 ; set skill %d ; map *ntro.cin+base1\n",
+            (int)Cvar_VariableValue("skill")));
+    else
+        Cbuf_AddText("loading ; killserver ; wait ; set ps2_splitcoop 0 ; newgame\n");
     cls.key_dest = key_game;
 }
 
 static void EasyGameFunc(void * data)
 {
     Cvar_ForceSet("skill", "0");
-    StartGame();
+    StartGame(false);
 }
 
 static void MediumGameFunc(void * data)
 {
     Cvar_ForceSet("skill", "1");
-    StartGame();
+    StartGame(false);
 }
 
 static void HardGameFunc(void * data)
 {
     Cvar_ForceSet("skill", "2");
-    StartGame();
+    StartGame(false);
 }
+
+// Quake I chooses the skill in its start map. Quake II has no equivalent
+// map, so show the original difficulty names in a dedicated local-co-op
+// menu instead of silently starting at Medium. The engine's fourth
+// supported difficulty is called "hard+" by the stock help computer.
+static void SplitSkillChooseFunc(void *item)
+{
+    menuaction_s *action = (menuaction_s *)item;
+    const int skill = action->generic.localdata[0];
+    if (skill < 0 || skill > 3)
+        return;
+
+    s_split_last_skill = skill;
+    Cvar_ForceSet("skill", va("%d", skill));
+    StartGame(true);
+}
+
+static void SplitKeepGearFunc(void *item)
+{
+    menulist_s *box = (menulist_s *)item;
+    Cvar_SetValue("ps2_coop_keep_gear", box->curvalue != 0);
+}
+
+static void SplitSkill_MenuInit(void)
+{
+    static const char *names[] = { "easy", "medium", "hard", "hard+ (nightmare)" };
+    static const char *yesno[] = { "no", "yes", 0 };
+    static const char *hints[] = {
+        "start an easy two-player campaign",
+        "start a medium two-player campaign",
+        "start a hard two-player campaign",
+        "start the hardest two-player campaign"
+    };
+    int i;
+
+    s_split_skill_menu.x = viddef.width / 2;
+    s_split_skill_menu.nitems = 0;
+    // When revisiting during an active campaign, focus the non-destructive setting.
+    s_split_skill_menu.cursor = SV_LocalCoopActive() ? 4 : s_split_last_skill;
+    for (i = 0; i < 4; ++i)
+    {
+        menuaction_s *action = &s_split_skill_actions[i];
+        action->generic.type = MTYPE_ACTION;
+        action->generic.flags = QMF_LEFT_JUSTIFY;
+        action->generic.x = 0;
+        action->generic.y = i * 10;
+        action->generic.name = names[i];
+        action->generic.statusbar = hints[i];
+        action->generic.localdata[0] = i;
+        action->generic.callback = SplitSkillChooseFunc;
+        Menu_AddItem(&s_split_skill_menu, action);
+    }
+    s_split_keep_gear_box.generic.type = MTYPE_SPINCONTROL;
+    s_split_keep_gear_box.generic.x = 0;
+    s_split_keep_gear_box.generic.y = 50;
+    s_split_keep_gear_box.generic.name = "keep weapons/ammo";
+    s_split_keep_gear_box.generic.statusbar = "keep weapons & ammo after death";
+    s_split_keep_gear_box.generic.callback = SplitKeepGearFunc;
+    s_split_keep_gear_box.itemnames = yesno;
+    s_split_keep_gear_box.curvalue = Cvar_VariableValue("ps2_coop_keep_gear") != 0;
+    Menu_AddItem(&s_split_skill_menu, &s_split_keep_gear_box);
+    Menu_Center(&s_split_skill_menu);
+}
+
+static void SplitSkill_MenuDraw(void)
+{
+    const char *title = "2-player split-screen";
+
+    M_Banner("m_banner_game");
+    Menu_DrawString(viddef.width / 2 - (int)strlen(title) * 4,
+                    s_split_skill_menu.y - 20, title);
+    Menu_AdjustCursor(&s_split_skill_menu, 1);
+    Menu_Draw(&s_split_skill_menu);
+}
+
+static const char * SplitSkill_MenuKey(int key)
+{
+    return Default_MenuKey(&s_split_skill_menu, key);
+}
+
+static void M_Menu_SplitSkill_f(void)
+{
+    SplitSkill_MenuInit();
+    M_PushMenu(SplitSkill_MenuDraw, SplitSkill_MenuKey);
+}
+
+static void SplitGameFunc(void *unused)
+{
+    (void)unused;
+    M_Menu_SplitSkill_f();
+}
+
+// Direct console command retains the original Medium default. Optional
+// numeric skill goes through exactly the same callback as the menu.
+static void SplitGameCommand(void)
+{
+    int skill = 1;
+    if (Cmd_Argc() == 2)
+    {
+        const char *arg = Cmd_Argv(1);
+        if (arg[0] < '0' || arg[0] > '3' || arg[1])
+        {
+            Com_Printf("usage: splitcoop [0-3]\n");
+            return;
+        }
+        skill = arg[0] - '0';
+    }
+    else if (Cmd_Argc() != 1)
+    {
+        Com_Printf("usage: splitcoop [0-3]\n");
+        return;
+    }
+
+    SplitSkill_MenuInit();
+    s_split_skill_menu.cursor = skill;
+    Menu_SelectItem(&s_split_skill_menu);
+}
+
 
 static void LoadGameFunc(void * unused)
 {
@@ -2337,6 +2598,13 @@ void Game_MenuInit(void)
     s_hard_game_action.generic.name = "hard";
     s_hard_game_action.generic.callback = HardGameFunc;
 
+    s_split_game_action.generic.type = MTYPE_ACTION;
+    s_split_game_action.generic.flags = QMF_LEFT_JUSTIFY;
+    s_split_game_action.generic.x = 0;
+    s_split_game_action.generic.y = 30;
+    s_split_game_action.generic.name = "2-player split-screen";
+    s_split_game_action.generic.callback = SplitGameFunc;
+
     s_blankline.generic.type = MTYPE_SEPARATOR;
 
     s_load_game_action.generic.type = MTYPE_ACTION;
@@ -2380,6 +2648,7 @@ void Game_MenuInit(void)
     Menu_AddItem(&s_game_menu, (void *)&s_easy_game_action);
     Menu_AddItem(&s_game_menu, (void *)&s_medium_game_action);
     Menu_AddItem(&s_game_menu, (void *)&s_hard_game_action);
+    Menu_AddItem(&s_game_menu, (void *)&s_split_game_action);
     Menu_AddItem(&s_game_menu, (void *)&s_blankline);
     Menu_AddItem(&s_game_menu, (void *)&s_load_game_action);
     Menu_AddItem(&s_game_menu, (void *)&s_save_game_action);
@@ -2912,6 +3181,9 @@ void StartServerActionFunc(void * self)
     timelimit = atoi(s_timelimit_field.buffer);
     fraglimit = atoi(s_fraglimit_field.buffer);
 
+    // The network game menu starts ordinary multiplayer, never the local
+    // second-client mode left over from a previous campaign.
+    Cvar_SetValue("ps2_splitcoop", 0);
     Cvar_SetValue("maxclients", ClampCvar(0, maxclients, maxclients));
     Cvar_SetValue("timelimit", ClampCvar(0, timelimit, timelimit));
     Cvar_SetValue("fraglimit", ClampCvar(0, fraglimit, fraglimit));
@@ -4448,6 +4720,8 @@ void M_Init(void)
 {
     Cmd_AddCommand("menu_main", M_Menu_Main_f);
     Cmd_AddCommand("menu_game", M_Menu_Game_f);
+    Cmd_AddCommand("splitcoop", SplitGameCommand);
+    Cmd_AddCommand("menu_splitcoop", M_Menu_SplitSkill_f);
     Cmd_AddCommand("menu_loadgame", M_Menu_LoadGame_f);
     Cmd_AddCommand("menu_savegame", M_Menu_SaveGame_f);
     Cmd_AddCommand("menu_joinserver", M_Menu_JoinServer_f);
@@ -4475,6 +4749,9 @@ void M_Draw(void)
     {
         return;
     }
+
+    if (M_LocalCoopMenuOpen() && Com_ServerState() && !Cvar_VariableValue("paused"))
+        Cvar_Set("paused", "1");
 
     // repaint everything next frame
     SCR_DirtyScreen();

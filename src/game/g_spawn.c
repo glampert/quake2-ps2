@@ -528,6 +528,7 @@ void SpawnEntities(char * mapname, char * entities, char * spawnpoint)
         gi.cvar_forceset("skill", va("%f", skill_level));
 
     SaveClientData();
+    G_LocalCoopClearDeathGear();
 
     gi.FreeTags(TAG_LEVEL);
 
@@ -611,6 +612,7 @@ void SpawnEntities(char * mapname, char * entities, char * spawnpoint)
     G_FindTeams();
 
     PlayerTrail_Init();
+
 }
 
 //===================================================================

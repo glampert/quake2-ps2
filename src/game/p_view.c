@@ -89,6 +89,16 @@ void P_DamageFeedback(edict_t * player)
     if (count == 0)
         return; // didn't take any damage
 
+    // P2's damage counters are consumed here, before they are cleared; unlike
+    // trying to reconstruct damage from its HUD or the primary client's blend,
+    // this also accounts for armour and power-armour absorption.
+    if (ps2_splitcoop && ps2_splitcoop->value && coop->value &&
+        game.maxclients == 2 && player == &g_edicts[2] && count > 0)
+    {
+        extern void IN_RumbleSecondDamage(int damage);
+        IN_RumbleSecondDamage((int)count);
+    }
+
     // start a pain animation if still in the player model
     if (client->anim_priority < ANIM_PAIN && player->s.modelindex == 255)
     {

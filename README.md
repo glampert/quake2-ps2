@@ -948,8 +948,10 @@ them already. The Options menu's "reset defaults" puts them back too: `default.c
 | Select | `` ` `` | `` ` `` (console toggle) |
 
 The Options menu's "customize controls" page is about these buttons: each action shows the
-button bound to it, by name ("R2", "d-pad up", "triangle"), cross on a row then a button
-rebinds it, and triangle clears it. While the page waits for a button, every button sends its
+button bound to it, by name ("R2", "d-pad up", "triangle"), including separate next and previous
+weapon actions.
+Cross on a row then a button rebinds it, and triangle clears it. While the page waits for a
+button, every button sends its
 in-game key, so the bind lands where the button fires in play; start cancels. A keyboard's
 binds are neither shown nor cleared there, since the keyboard uses `default.cfg`'s PC layout
 as it is. The mouse look and keyboard look rows are gone, as nothing reads them here.
